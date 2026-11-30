@@ -295,6 +295,17 @@ function buildHtml({ locale, chapterId, title, description, bodyHtml, assetTags 
 
 function extractAssetTags(indexHtml) {
   const tags = [];
+  // Preserve GA4 (and similar) from the Vite HTML shell — prerender rebuilds <head>.
+  for (const match of indexHtml.matchAll(
+    /<script\b[^>]*\bsrc="https:\/\/www\.googletagmanager\.com\/gtag\/js[^"]*"[^>]*><\/script>/gi,
+  )) {
+    tags.push(match[0]);
+  }
+  for (const match of indexHtml.matchAll(
+    /<script>\s*window\.dataLayer[\s\S]*?gtag\(\s*['"]config['"]\s*,\s*['"][^'"]+['"]\s*\)\s*;?\s*<\/script>/gi,
+  )) {
+    tags.push(match[0].trim());
+  }
   for (const match of indexHtml.matchAll(/<script type="module"[^>]*src="([^"]+)"[^>]*><\/script>/g)) {
     tags.push(`<script type="module" crossorigin src="${match[1]}"></script>`);
   }
