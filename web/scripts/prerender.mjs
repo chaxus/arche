@@ -220,6 +220,8 @@ function headTags({ locale, chapterId, title, description, path: pathname }) {
   }
   tags.push(`<link rel="alternate" hreflang="x-default" href="${absoluteUrl(pagePath(chapterId, LOCALES[0]))}" />`);
   tags.push(`<link rel="alternate" type="text/plain" title="llms.txt" href="${ORIGIN}/llms.txt" />`);
+  tags.push(`<link rel="alternate" type="text/plain" title="llms-full.txt" href="${ORIGIN}/llms-full.txt" />`);
+  tags.push(`<link rel="alternate" type="application/json" title="arche metadata" href="${ORIGIN}/meta.json" />`);
 
   tags.push(
     `<meta property="og:type" content="website" />`,
@@ -421,6 +423,25 @@ function main() {
 
   fs.writeFileSync(path.join(distDir, 'sitemap.xml'), renderSitemap(sitemapUrls));
   fs.writeFileSync(path.join(distDir, 'llms-full.txt'), `${llmsFull.join('\n')}\n`);
+  const metaManifest = {
+    schema: `${ORIGIN}/meta.json`,
+    name: SITE.name,
+    url: `${ORIGIN}/`,
+    repository: 'https://github.com/chaxus/arche',
+    author: {
+      name: 'chaxus',
+      url: 'https://chaxus.com/',
+      github: 'https://github.com/chaxus',
+    },
+    locales: LOCALES.map((l) => l.hreflang),
+    urlsCount: sitemapUrls.length,
+    links: {
+      llms: `${ORIGIN}/llms.txt`,
+      llmsFull: `${ORIGIN}/llms-full.txt`,
+      sitemap: `${ORIGIN}/sitemap.xml`,
+    },
+  };
+  fs.writeFileSync(path.join(distDir, 'meta.json'), `${JSON.stringify(metaManifest, null, 2)}\n`);
 
   // Augment hand-maintained llms.txt copied from public/ with chapter index if present
   const publicLlms = path.join(webRoot, 'public', 'llms.txt');
