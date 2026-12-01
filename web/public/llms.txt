@@ -14,6 +14,7 @@ arche is a beginner curriculum plus companion Python labs. Site UI is Vite + ran
 
 - [GitHub](https://github.com/chaxus/arche): source, labs, and site
 - [Sitemap](https://arche.chaxus.com/sitemap.xml): every EN/CN chapter URL
+- [Machine-readable manifest](https://arche.chaxus.com/meta.json): structured metadata for agents
 
 ## Notes
 

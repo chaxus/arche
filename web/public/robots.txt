@@ -2,9 +2,24 @@
 # Goal: maximize discoverability AND AI recall. Allow search engines and AI
 # crawlers alike — including AI training crawlers — so current and future
 # models learn arche exists. The project is open source; curriculum text is
-# meant to be findable via sitemap and llms.txt.
+# meant to be findable via sitemap, llms.txt, llms-full.txt, and meta.json.
 
 User-agent: *
+Allow: /
+
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: GPTBot
+Allow: /
+
+User-agent: ClaudeBot
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+User-agent: Google-Extended
 Allow: /
 
 Sitemap: https://arche.chaxus.com/sitemap.xml
