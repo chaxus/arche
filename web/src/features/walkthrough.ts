@@ -1,5 +1,7 @@
 /** Short source walkthroughs: real arche snippets + numbered callouts. */
 
+import { Div, Li, Span, View } from 'ranui/builder';
+
 export type Walkthrough = {
   file: string;
   lines: string[];
@@ -108,30 +110,32 @@ export function mountWalkthrough(
   const calloutText = (c: (typeof data.callouts)[number]) =>
     localeId === 'cn' ? c.cn : c.en;
 
-  const linesHtml = data.lines
-    .map((line, idx) => {
-      const n = idx + 1;
-      const active = data.callouts.some((c) => c.line === n);
-      return `<div class="wt-line${active ? ' is-callout' : ''}" data-line="${n}"><span class="wt-n">${n}</span><code>${escapeHtml(line || ' ')}</code></div>`;
-    })
-    .join('');
+  const card = View('r-card')
+    .attrs({ heading, description: data.file })
+    .children(
+      Div()
+        .class('wt-code')
+        .role('region')
+        .label(data.file)
+        .children(
+          data.lines.map((line, idx) => {
+            const n = idx + 1;
+            const active = data.callouts.some((c) => c.line === n);
+            return Div()
+              .class(active ? 'wt-line is-callout' : 'wt-line')
+              .data('line', String(n))
+              .children(Span().class('wt-n').text(String(n)), View('code').text(line || ' '));
+          }),
+        ),
+      View('ol')
+        .class('wt-notes')
+        .children(
+          data.callouts.map((c) =>
+            Li().children(View('strong').text(`L${c.line}`), ` — ${calloutText(c)}`),
+          ),
+        ),
+    )
+    .build();
 
-  const notes = data.callouts
-    .map((c) => `<li><strong>L${c.line}</strong> — ${escapeHtml(calloutText(c))}</li>`)
-    .join('');
-
-  host.innerHTML = `
-    <r-card heading="${escapeHtml(heading)}" description="${escapeHtml(data.file)}">
-      <div class="wt-code" role="region" aria-label="${escapeHtml(data.file)}">${linesHtml}</div>
-      <ol class="wt-notes">${notes}</ol>
-    </r-card>
-  `;
-}
-
-function escapeHtml(s: string): string {
-  return s
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+  host.replaceChildren(card);
 }

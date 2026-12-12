@@ -1,131 +1,9 @@
 /** In-browser teaching playgrounds (not full PyTorch / Llama weights). */
 
+import { Div, InputBuilder, Label, Span, View, createRef } from 'ranui/builder';
+import { t } from '../locale';
+
 export type PlaygroundLocale = 'en' | 'cn';
-
-type Labels = {
-  heading: string;
-  hint: string;
-  encode: string;
-  note: string;
-  inputPh: string;
-  tokens: string;
-  ids: string;
-  decoded: string;
-  fertility: string;
-  lr: string;
-  steps: string;
-  train: string;
-  lossTitle: string;
-  shiftTitle: string;
-};
-
-type EmbLabels = {
-  heading: string;
-  hint: string;
-  lookup: string;
-  note: string;
-  inputPh: string;
-  table: string;
-  gathered: string;
-  shape: string;
-  trainPulse: string;
-};
-
-const LABELS: Record<
-  PlaygroundLocale,
-  { tokenizer: Labels; embedding: EmbLabels; pretrain: Labels }
-> = {
-  en: {
-    tokenizer: {
-      heading: 'Try it here',
-      hint: 'Type text → split with a tiny teaching BPE → see tokens, ids, and fertility. The lab script below still uses official Llama 3.2.',
-      encode: 'Encode',
-      note: 'UTF-8 bytes + a few English merges (teaching table ≠ Llama). Encode then decode should match your input.',
-      inputPh: 'The cat sat on the mat.',
-      tokens: 'Tokens',
-      ids: 'Ids',
-      decoded: 'Decoded',
-      fertility: 'Fertility',
-      lr: 'Learning rate',
-      steps: 'Steps',
-      train: 'Train',
-      lossTitle: 'Loss',
-      shiftTitle: 'Shift',
-    },
-    embedding: {
-      heading: 'Try it here',
-      hint: 'Think lockers: type pickup codes (ids). Highlighted rows = lockers you open. Below = slips you take out.',
-      lookup: 'Open lockers',
-      note: 'Toy wall: 12 lockers × 4 floats on each slip. Real Llama is huge; same action—open by number.',
-      inputPh: '3, 7, 11',
-      table: 'Locker wall (number → slip inside)',
-      gathered: 'Slips you took out',
-      shape: 'What changed',
-      trainPulse: 'Training would write this row',
-    },
-    pretrain: {
-      heading: 'Try it here',
-      hint: 'Tiny next-token model in the browser. Drag learning rate and steps — watch the shift target and loss curve.',
-      encode: '',
-      note: 'Toy vocab=32, dim=8, one embed + linear. Same API shape as the chapter script, not a real 1B run.',
-      inputPh: '',
-      tokens: '',
-      ids: '',
-      decoded: '',
-      fertility: '',
-      lr: 'Learning rate',
-      steps: 'Steps',
-      train: 'Train',
-      lossTitle: 'Loss curve',
-      shiftTitle: 'Input → next-token target (shift)',
-    },
-  },
-  cn: {
-    tokenizer: {
-      heading: '在页面上试',
-      hint: '输入文字 → 用教学用小 BPE 切开 → 看 token、id 和 fertility。下方实验脚本仍用官方 Llama 3.2。',
-      encode: '编码',
-      note: '按 UTF-8 字节起步 + 少量英文合并（教学表 ≠ Llama）。编码再解码应能还原原文。',
-      inputPh: 'The cat sat on the mat.',
-      tokens: 'Tokens',
-      ids: '编号',
-      decoded: '解码回来',
-      fertility: 'Fertility',
-      lr: '学习率',
-      steps: '步数',
-      train: '训练',
-      lossTitle: '损失',
-      shiftTitle: 'Shift',
-    },
-    embedding: {
-      heading: '在页面上试',
-      hint: '把它想成快递柜：输入取件码（编号）。高亮 = 你会打开的格子；下面 = 取出的纸条。',
-      lookup: '按号开柜',
-      note: '玩具柜：12 格，每张纸条 4 个小数。真 Llama 大很多；动作一样——按号码取格。',
-      inputPh: '3, 7, 11',
-      table: '柜壁（格号 → 格子里的纸条）',
-      gathered: '你取出的纸条',
-      shape: '前后对比',
-      trainPulse: '训练时会写这一行',
-    },
-    pretrain: {
-      heading: '在页面上试',
-      hint: '浏览器里的玩具 next-token 模型。拖学习率和步数，看 shift 目标和 loss 曲线。',
-      encode: '',
-      note: '词表 32、维度 8、一层嵌入 + 线性。和章节脚本同一类 API，不是真训 1B。',
-      inputPh: '',
-      tokens: '',
-      ids: '',
-      decoded: '',
-      fertility: '',
-      lr: '学习率',
-      steps: '步数',
-      train: '训练',
-      lossTitle: 'Loss 曲线',
-      shiftTitle: '输入 → 下一个词目标（shift）',
-    },
-  },
-};
 
 /** Teaching BPE on UTF-8 bytes (same idea as production). Merges are ASCII demos. */
 const MERGE_STRINGS: [string, string][] = [
@@ -251,58 +129,85 @@ export function teachBpeDecode(ids: number[]): string {
   return dec.decode(Uint8Array.from(bytes));
 }
 
-function escapeHtml(s: string): string {
-  return s
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+function showToken(tok: string): string {
+  if (tok === ' ') return '␠';
+  if (tok === '\n') return '\\n';
+  return tok;
 }
 
-function showToken(t: string): string {
-  if (t === ' ') return '␠';
-  if (t === '\n') return '\\n';
-  return t;
-}
-
-export function mountTokenizerPlayground(host: HTMLElement, locale: PlaygroundLocale): void {
-  const L = LABELS[locale].tokenizer;
+export function mountTokenizerPlayground(host: HTMLElement, _locale: PlaygroundLocale): void {
   host.hidden = false;
-  host.innerHTML = `
-    <r-card heading="${escapeHtml(L.heading)}" description="tokenizer">
-      <p class="demo-hint">${escapeHtml(L.hint)}</p>
-      <textarea class="pg-input" id="pg-tok-in" rows="3" spellcheck="false">${escapeHtml(L.inputPh)}</textarea>
-      <div class="pg-actions">
-        <r-button type="primary" id="pg-tok-run">${escapeHtml(L.encode)}</r-button>
-      </div>
-      <p class="pg-note">${escapeHtml(L.note)}</p>
-      <div class="pg-meta" id="pg-tok-fert"></div>
-      <div class="pg-block"><strong>${escapeHtml(L.tokens)}</strong><div class="pg-chips" id="pg-tok-chips"></div></div>
-      <div class="pg-block"><strong>${escapeHtml(L.ids)}</strong><pre class="demo-out" id="pg-tok-ids"></pre></div>
-      <div class="pg-block"><strong>${escapeHtml(L.decoded)}</strong><pre class="demo-out" id="pg-tok-dec"></pre></div>
-    </r-card>
-  `;
+  const inputRef = createRef<HTMLTextAreaElement>();
+  const fertRef = createRef<HTMLDivElement>();
+  const chipsRef = createRef<HTMLDivElement>();
+  const idsRef = createRef<HTMLPreElement>();
+  const decRef = createRef<HTMLPreElement>();
 
   const paint = () => {
-    const text = (host.querySelector('#pg-tok-in') as HTMLTextAreaElement).value;
+    const text = inputRef.current?.value ?? '';
     const { tokens, ids } = teachBpeEncode(text);
     const chars = [...text].length || 1;
     const fertility = ids.length / chars;
-    const chips = host.querySelector('#pg-tok-chips')!;
-    chips.innerHTML = tokens
-      .map((t) => `<span class="pg-chip">${escapeHtml(showToken(t))}</span>`)
-      .join('');
-    (host.querySelector('#pg-tok-fert') as HTMLElement).innerHTML = `
-      <span class="pg-pill pg-pill-token">${escapeHtml(L.fertility)}</span>
-      <strong>${fertility.toFixed(2)}</strong>
-      <span class="pg-meta-sub">${ids.length} tokens / ${chars} chars</span>
-    `;
-    (host.querySelector('#pg-tok-ids') as HTMLElement).textContent = `[${ids.join(', ')}]  (${ids.length})`;
-    (host.querySelector('#pg-tok-dec') as HTMLElement).textContent = JSON.stringify(teachBpeDecode(ids));
+
+    chipsRef.current?.replaceChildren(
+      ...tokens.map((tok) => Span().class('pg-chip').text(showToken(tok)).build()),
+    );
+    fertRef.current?.replaceChildren(
+      Span().class('pg-pill pg-pill-token').text(t('pg.tok.fertility')).build(),
+      View('strong').text(fertility.toFixed(2)).build(),
+      Span()
+        .class('pg-meta-sub')
+        .text(t('pg.tok.ratio', { tokens: ids.length, chars }))
+        .build(),
+    );
+    if (idsRef.current) idsRef.current.textContent = `[${ids.join(', ')}]  (${ids.length})`;
+    if (decRef.current) decRef.current.textContent = JSON.stringify(teachBpeDecode(ids));
   };
 
-  host.querySelector('#pg-tok-run')?.addEventListener('click', paint);
-  host.querySelector('#pg-tok-in')?.addEventListener('input', paint);
+  const card = View('r-card')
+    .attrs({ heading: t('pg.heading'), description: 'tokenizer' })
+    .children(
+      View('p').class('demo-hint').text(t('pg.tok.hint')),
+      View('textarea')
+        .class('pg-input')
+        .id('pg-tok-in')
+        .attrs({ rows: '3', spellcheck: 'false' })
+        .text(t('pg.tok.inputPh'))
+        .ref(inputRef)
+        .on('input', paint),
+      Div()
+        .class('pg-actions')
+        .children(
+          View('r-button')
+            .attr('type', 'primary')
+            .id('pg-tok-run')
+            .text(t('pg.tok.encode'))
+            .on('click', paint),
+        ),
+      View('p').class('pg-note').text(t('pg.tok.note')),
+      Div().class('pg-meta').id('pg-tok-fert').ref(fertRef),
+      Div()
+        .class('pg-block')
+        .children(
+          View('strong').text(t('pg.tok.tokens')),
+          Div().class('pg-chips').id('pg-tok-chips').ref(chipsRef),
+        ),
+      Div()
+        .class('pg-block')
+        .children(
+          View('strong').text(t('pg.tok.ids')),
+          View('pre').class('demo-out').id('pg-tok-ids').ref(idsRef),
+        ),
+      Div()
+        .class('pg-block')
+        .children(
+          View('strong').text(t('pg.tok.decoded')),
+          View('pre').class('demo-out').id('pg-tok-dec').ref(decRef),
+        ),
+    )
+    .build();
+
+  host.replaceChildren(card);
   paint();
 }
 
@@ -336,86 +241,125 @@ function parseIds(raw: string, vocab: number): { ids: number[]; error?: string }
   return { ids };
 }
 
-export function mountEmbeddingPlayground(host: HTMLElement, locale: PlaygroundLocale): void {
-  const L = LABELS[locale].embedding;
+export function mountEmbeddingPlayground(host: HTMLElement, _locale: PlaygroundLocale): void {
   host.hidden = false;
-  host.innerHTML = `
-    <r-card heading="${escapeHtml(L.heading)}" description="embedding">
-      <p class="demo-hint">${escapeHtml(L.hint)}</p>
-      <input class="pg-input pg-input-inline" id="pg-emb-in" type="text" spellcheck="false" value="${escapeHtml(L.inputPh)}" />
-      <div class="pg-actions">
-        <r-button type="primary" id="pg-emb-run">${escapeHtml(L.lookup)}</r-button>
-      </div>
-      <p class="pg-note">${escapeHtml(L.note)}</p>
-      <div class="pg-block"><strong>${escapeHtml(L.table)}</strong>
-        <div class="pg-emb-wrap"><table class="pg-emb-table" id="pg-emb-table"></table></div>
-      </div>
-      <div class="pg-block"><strong>${escapeHtml(L.shape)}</strong><pre class="demo-out" id="pg-emb-shape"></pre></div>
-      <div class="pg-block"><strong>${escapeHtml(L.gathered)}</strong><pre class="demo-out" id="pg-emb-out"></pre></div>
-    </r-card>
-  `;
+  const inputRef = createRef<HTMLInputElement>();
+  const tableRef = createRef<HTMLTableElement>();
+  const shapeRef = createRef<HTMLPreElement>();
+  const outRef = createRef<HTMLPreElement>();
 
   const paint = () => {
-    const raw = (host.querySelector('#pg-emb-in') as HTMLInputElement).value;
+    const raw = inputRef.current?.value ?? '';
     const parsed = parseIds(raw, TEACH_EMB_VOCAB);
     const active = new Set(parsed.ids);
-    const head =
-      `<tr><th>id</th>` +
-      Array.from({ length: TEACH_EMB_DIM }, (_, d) => `<th>d${d}</th>`).join('') +
-      `</tr>`;
-    const body = TEACH_EMB.map((row, i) => {
-      const cls = active.has(i) ? ' class="pg-emb-hit"' : '';
-      const cells = row.map((v) => `<td>${v.toFixed(2)}</td>`).join('');
-      return `<tr${cls} data-row="${i}"><th>${i}</th>${cells}</tr>`;
-    }).join('');
-    host.querySelector('#pg-emb-table')!.innerHTML = head + body;
 
-    const shapeEl = host.querySelector('#pg-emb-shape') as HTMLElement;
-    const outEl = host.querySelector('#pg-emb-out') as HTMLElement;
+    const headerRow = View('tr')
+      .children(
+        View('th').text('id'),
+        ...Array.from({ length: TEACH_EMB_DIM }, (_, d) => View('th').text(`d${d}`)),
+      )
+      .build();
+
+    const bodyRows = TEACH_EMB.map((row, i) =>
+      View('tr')
+        .class(active.has(i) ? 'pg-emb-hit' : '')
+        .data('row', String(i))
+        .children(
+          View('th').text(String(i)),
+          ...row.map((v) => View('td').text(v.toFixed(2))),
+        )
+        .build(),
+    );
+
+    tableRef.current?.replaceChildren(headerRow, ...bodyRows);
+
+    const shapeEl = shapeRef.current;
+    const outEl = outRef.current;
+    if (!shapeEl || !outEl) return;
+
     if (parsed.error === 'empty') {
-      shapeEl.textContent =
-        locale === 'cn' ? '请输入至少一个 id，例如 3, 7, 11' : 'Enter at least one id, e.g. 3, 7, 11';
+      shapeEl.textContent = t('pg.emb.empty');
       outEl.textContent = '';
       return;
     }
     if (parsed.error) {
-      shapeEl.textContent =
-        locale === 'cn'
-          ? `无效 id「${parsed.error}」——教学表只有 0…${TEACH_EMB_VOCAB - 1}`
-          : `Bad id "${parsed.error}" — teaching table only has 0…${TEACH_EMB_VOCAB - 1}`;
+      shapeEl.textContent = t('pg.emb.badId', { id: parsed.error, max: TEACH_EMB_VOCAB - 1 });
       outEl.textContent = '';
       return;
     }
+
     const ids = parsed.ids;
-    const T = ids.length;
-    shapeEl.textContent =
-      locale === 'cn'
-        ? `之前：手里只有编号 [${ids.join(', ')}]\n之后：打开了 ${T} 个格，每张纸条 ${TEACH_EMB_DIM} 个小数`
-        : `Before: only ids [${ids.join(', ')}]\nAfter: opened ${T} lockers, ${TEACH_EMB_DIM} floats on each slip`;
+    shapeEl.textContent = t('pg.emb.summary', {
+      ids: ids.join(', '),
+      count: ids.length,
+      dim: TEACH_EMB_DIM,
+    });
     outEl.textContent = ids
-      .map((id, t) => {
-        const row = TEACH_EMB[id]!.map((v) => v.toFixed(2)).join(', ');
-        return locale === 'cn'
-          ? `打开 ${id} 号格 → 取出纸条 ${t + 1}：[${row}]`
-          : `open locker ${id} → slip ${t + 1}: [${row}]`;
-      })
+      .map((id, idx) =>
+        t('pg.emb.rowOut', {
+          id,
+          index: idx + 1,
+          row: TEACH_EMB[id]!.map((v) => v.toFixed(2)).join(', '),
+        }),
+      )
       .join('\n');
 
-    // Micro-animation: pulse the first gathered row as “training writes a row”.
     const first = ids[0];
-    if (first != null) {
-      const row = host.querySelector(`.pg-emb-table tr[data-row="${first}"]`);
+    if (first != null && tableRef.current) {
+      const row = tableRef.current.querySelector(`tr[data-row="${first}"]`) as HTMLElement | null;
       row?.classList.remove('pg-emb-write');
-      void (row as HTMLElement | null)?.offsetWidth;
+      void row?.offsetWidth;
       row?.classList.add('pg-emb-write');
-      row?.setAttribute('title', L.trainPulse);
+      row?.setAttribute('title', t('pg.emb.trainPulse'));
     }
   };
 
-  host.querySelector('#pg-emb-run')?.addEventListener('click', paint);
-  host.querySelector('#pg-emb-in')?.addEventListener('keydown', (e) => {
-    if ((e as KeyboardEvent).key === 'Enter') paint();
-  });
+  const card = View('r-card')
+    .attrs({ heading: t('pg.heading'), description: 'embedding' })
+    .children(
+      View('p').class('demo-hint').text(t('pg.emb.hint')),
+      InputBuilder()
+        .class('pg-input pg-input-inline')
+        .id('pg-emb-in')
+        .attrs({ type: 'text', spellcheck: 'false', value: t('pg.emb.inputPh') })
+        .ref(inputRef)
+        .on('keydown', (e) => {
+          if ((e as KeyboardEvent).key === 'Enter') paint();
+        }),
+      Div()
+        .class('pg-actions')
+        .children(
+          View('r-button')
+            .attr('type', 'primary')
+            .id('pg-emb-run')
+            .text(t('pg.emb.lookup'))
+            .on('click', paint),
+        ),
+      View('p').class('pg-note').text(t('pg.emb.note')),
+      Div()
+        .class('pg-block')
+        .children(
+          View('strong').text(t('pg.emb.table')),
+          Div()
+            .class('pg-emb-wrap')
+            .children(View('table').class('pg-emb-table').id('pg-emb-table').ref(tableRef)),
+        ),
+      Div()
+        .class('pg-block')
+        .children(
+          View('strong').text(t('pg.emb.shape')),
+          View('pre').class('demo-out').id('pg-emb-shape').ref(shapeRef),
+        ),
+      Div()
+        .class('pg-block')
+        .children(
+          View('strong').text(t('pg.emb.gathered')),
+          View('pre').class('demo-out').id('pg-emb-out').ref(outRef),
+        ),
+    )
+    .build();
+
+  host.replaceChildren(card);
   paint();
 }
 
@@ -478,8 +422,8 @@ function runTinyPretrain(lr: number, steps: number, seed: number): number[] {
   return losses;
 }
 
-function sparkline(values: number[]): string {
-  if (values.length === 0) return '';
+function buildSparkline(values: number[]): HTMLElement | null {
+  if (values.length === 0) return null;
   const w = 280;
   const h = 64;
   const min = Math.min(...values);
@@ -492,75 +436,132 @@ function sparkline(values: number[]): string {
       return `${x.toFixed(1)},${y.toFixed(1)}`;
     })
     .join(' ');
-  return `<svg class="pg-spark" viewBox="0 0 ${w} ${h}" width="100%" height="${h}" role="img"><polyline class="pg-spark-line" fill="none" stroke="var(--arche-score)" stroke-width="2" points="${pts}"/></svg>`;
+  return View('svg')
+    .class('pg-spark')
+    .attrs({ viewBox: `0 0 ${w} ${h}`, width: '100%', height: String(h), role: 'img' })
+    .children(
+      View('polyline').class('pg-spark-line').attrs({
+        fill: 'none',
+        stroke: 'var(--arche-score)',
+        'stroke-width': '2',
+        points: pts,
+      }),
+    )
+    .build();
 }
 
 const SHIFT_DEMO = ['the', 'cat', 'sat', 'on', 'mat'];
 
-export function mountPretrainPlayground(host: HTMLElement, locale: PlaygroundLocale): void {
-  const L = LABELS[locale].pretrain;
-  const shiftPairs = SHIFT_DEMO.slice(0, -1)
-    .map((tok, i) => {
-      const next = SHIFT_DEMO[i + 1]!;
-      return `<span class="pg-shift-pair"><code>${escapeHtml(tok)}</code><span aria-hidden="true">→</span><code class="pg-shift-target">${escapeHtml(next)}</code></span>`;
-    })
-    .join('');
+export function mountPretrainPlayground(host: HTMLElement, _locale: PlaygroundLocale): void {
   host.hidden = false;
-  host.innerHTML = `
-    <r-card heading="${escapeHtml(L.heading)}" description="pretrain">
-      <p class="demo-hint">${escapeHtml(L.hint)}</p>
-      <div class="pg-block">
-        <strong>${escapeHtml(L.shiftTitle)}</strong>
-        <div class="pg-shift" id="pg-shift">${shiftPairs}</div>
-      </div>
-      <div class="pg-controls">
-        <label class="pg-label">${escapeHtml(L.lr)}
-          <input type="range" id="pg-lr" min="0.01" max="1" step="0.01" value="0.2" />
-          <span id="pg-lr-val">0.20</span>
-        </label>
-        <label class="pg-label">${escapeHtml(L.steps)}
-          <input type="range" id="pg-steps" min="5" max="80" step="1" value="30" />
-          <span id="pg-steps-val">30</span>
-        </label>
-      </div>
-      <div class="pg-actions">
-        <r-button type="primary" id="pg-train-run">${escapeHtml(L.train)}</r-button>
-      </div>
-      <p class="pg-note">${escapeHtml(L.note)}</p>
-      <div class="pg-block"><strong>${escapeHtml(L.lossTitle)}</strong><div id="pg-spark"></div></div>
-      <pre class="demo-out" id="pg-train-out" aria-live="polite"></pre>
-    </r-card>
-  `;
-
-  const lrEl = host.querySelector('#pg-lr') as HTMLInputElement;
-  const stepsEl = host.querySelector('#pg-steps') as HTMLInputElement;
-  const lrVal = host.querySelector('#pg-lr-val')!;
-  const stepsVal = host.querySelector('#pg-steps-val')!;
-  lrEl.addEventListener('input', () => {
-    lrVal.textContent = Number(lrEl.value).toFixed(2);
-  });
-  stepsEl.addEventListener('input', () => {
-    stepsVal.textContent = stepsEl.value;
-  });
+  const lrRef = createRef<HTMLInputElement>();
+  const stepsRef = createRef<HTMLInputElement>();
+  const lrValRef = createRef<HTMLSpanElement>();
+  const stepsValRef = createRef<HTMLSpanElement>();
+  const sparkRef = createRef<HTMLDivElement>();
+  const outRef = createRef<HTMLPreElement>();
 
   const run = () => {
-    const lr = Number(lrEl.value);
-    const steps = Number(stepsEl.value);
+    const lr = Number(lrRef.current?.value ?? 0.2);
+    const steps = Number(stepsRef.current?.value ?? 30);
     const losses = runTinyPretrain(lr, steps, 42);
-    const spark = host.querySelector('#pg-spark') as HTMLElement;
-    spark.innerHTML = sparkline(losses);
-    spark.classList.remove('pg-spark-anim');
-    void spark.offsetWidth;
-    spark.classList.add('pg-spark-anim');
-    const first = losses[0]!.toFixed(4);
-    const last = losses[losses.length - 1]!.toFixed(4);
-    const mid = losses[Math.floor(losses.length / 2)]!.toFixed(4);
-    (host.querySelector('#pg-train-out') as HTMLElement).textContent =
-      locale === 'cn'
-        ? `步数 ${steps} · lr ${lr.toFixed(2)}\n首 ${first} → 中 ${mid} → 末 ${last}`
-        : `steps ${steps} · lr ${lr.toFixed(2)}\nfirst ${first} → mid ${mid} → last ${last}`;
+    const spark = sparkRef.current;
+    if (spark) {
+      const svg = buildSparkline(losses);
+      if (svg) spark.replaceChildren(svg);
+      else spark.replaceChildren();
+      spark.classList.remove('pg-spark-anim');
+      void spark.offsetWidth;
+      spark.classList.add('pg-spark-anim');
+    }
+    if (outRef.current) {
+      outRef.current.textContent = t('pg.pre.summary', {
+        steps,
+        lr: lr.toFixed(2),
+        first: losses[0]!.toFixed(4),
+        mid: losses[Math.floor(losses.length / 2)]!.toFixed(4),
+        last: losses[losses.length - 1]!.toFixed(4),
+      });
+    }
   };
 
-  host.querySelector('#pg-train-run')?.addEventListener('click', run);
+  const card = View('r-card')
+    .attrs({ heading: t('pg.heading'), description: 'pretrain' })
+    .children(
+      View('p').class('demo-hint').text(t('pg.pre.hint')),
+      Div()
+        .class('pg-block')
+        .children(
+          View('strong').text(t('pg.pre.shiftTitle')),
+          Div()
+            .class('pg-shift')
+            .id('pg-shift')
+            .children(
+              SHIFT_DEMO.slice(0, -1).map((tok, i) =>
+                Span()
+                  .class('pg-shift-pair')
+                  .children(
+                    View('code').text(tok),
+                    Span().ariaHidden(true).text('→'),
+                    View('code').class('pg-shift-target').text(SHIFT_DEMO[i + 1]!),
+                  ),
+              ),
+            ),
+        ),
+      Div()
+        .class('pg-controls')
+        .children(
+          Label()
+            .class('pg-label')
+            .children(
+              t('pg.pre.lr'),
+              InputBuilder()
+                .id('pg-lr')
+                .attrs({ type: 'range', min: '0.01', max: '1', step: '0.01', value: '0.2' })
+                .ref(lrRef)
+                .on('input', () => {
+                  if (lrValRef.current && lrRef.current) {
+                    lrValRef.current.textContent = Number(lrRef.current.value).toFixed(2);
+                  }
+                }),
+              Span().id('pg-lr-val').text('0.20').ref(lrValRef),
+            ),
+          Label()
+            .class('pg-label')
+            .children(
+              t('pg.pre.steps'),
+              InputBuilder()
+                .id('pg-steps')
+                .attrs({ type: 'range', min: '5', max: '80', step: '1', value: '30' })
+                .ref(stepsRef)
+                .on('input', () => {
+                  if (stepsValRef.current && stepsRef.current) {
+                    stepsValRef.current.textContent = stepsRef.current.value;
+                  }
+                }),
+              Span().id('pg-steps-val').text('30').ref(stepsValRef),
+            ),
+        ),
+      Div()
+        .class('pg-actions')
+        .children(
+          View('r-button')
+            .attr('type', 'primary')
+            .id('pg-train-run')
+            .text(t('pg.pre.train'))
+            .on('click', run),
+        ),
+      View('p').class('pg-note').text(t('pg.pre.note')),
+      Div()
+        .class('pg-block')
+        .children(
+          View('strong').text(t('pg.pre.lossTitle')),
+          Div().id('pg-spark').ref(sparkRef),
+        ),
+      View('pre').class('demo-out').id('pg-train-out').aria('live', 'polite').ref(outRef),
+    )
+    .build();
+
+  host.replaceChildren(card);
   run();
 }

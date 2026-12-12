@@ -1,5 +1,18 @@
 /** Inline chapter source: real repo files + optional line callouts. */
 
+import {
+  ButtonBuilder,
+  Div,
+  Li,
+  Span,
+  View,
+  computed,
+  createEffect,
+  createRef,
+  createRoot,
+  signal,
+} from 'ranui/builder';
+
 export type SourceCallout = { line: number; en: string; cn: string };
 
 export type ChapterSource = {
@@ -157,6 +170,7 @@ export type SourceLabels = {
 export type MountedSource = {
   calloutLines: number[];
   setActiveCallout: (line: number | null) => void;
+  dispose: () => void;
 };
 
 export function mountSource(
@@ -179,80 +193,94 @@ export function mountSource(
   }
 
   host.hidden = false;
-  const defaultTab = libraryText ? 'library' : 'lab';
-  const activePath = defaultTab === 'library' ? libraryPath! : labPath;
+  const defaultTab: 'library' | 'lab' = libraryText ? 'library' : 'lab';
   const callouts = meta?.callouts ?? [];
 
-  host.innerHTML = `
-    <r-card heading="${escapeHtml(labels.heading)}">
-      <div class="src-chrome">
-        <div class="src-chrome-bar">
-          <div class="src-tabs" role="tablist">
-            ${
-              libraryText
-                ? `<button type="button" class="src-tab${defaultTab === 'library' ? ' is-active' : ''}" data-tab="library" role="tab">${escapeHtml(labels.libraryTab)}</button>`
-                : ''
-            }
-            ${
-              labText
-                ? `<button type="button" class="src-tab${defaultTab === 'lab' ? ' is-active' : ''}" data-tab="lab" role="tab">${escapeHtml(labels.labTab)}</button>`
-                : ''
-            }
-          </div>
-          <span class="src-chrome-path" id="src-path">${escapeHtml(activePath)}</span>
-          <button type="button" class="src-copy" id="src-copy">${escapeHtml(labels.copy)}</button>
-        </div>
-        <div class="src-body" id="src-body"></div>
-      </div>
-      <p class="src-github">
-        <a href="https://github.com/chaxus/arche/blob/main/${escapeHtml(activePath)}" target="_blank" rel="noopener">${escapeHtml(labels.github)}</a>
-      </p>
-    </r-card>
-  `;
+  let disposeRoot = () => {};
+  const bodyRef = createRef<HTMLDivElement>();
 
-  const body = host.querySelector('#src-body') as HTMLElement;
-  const pathEl = host.querySelector('#src-path') as HTMLElement;
-  const copyBtn = host.querySelector('#src-copy') as HTMLButtonElement;
-  let currentText = '';
+  createRoot((dispose) => {
+    disposeRoot = dispose;
+    const [activeTab, setActiveTab] = signal<'library' | 'lab'>(defaultTab);
+    const [copied, setCopied] = signal(false);
 
-  const paint = (tab: 'library' | 'lab') => {
-    const path = tab === 'library' ? libraryPath : labPath;
-    const text = tab === 'library' ? libraryText : labText;
-    if (!path || text == null) return;
-    currentText = text;
-    const showCallouts = tab === 'library' ? callouts : [];
-    body.innerHTML = renderCode(text, showCallouts, localeId);
-    pathEl.textContent = path;
-    const link = host.querySelector('.src-github a') as HTMLAnchorElement | null;
-    if (link) link.href = `https://github.com/chaxus/arche/blob/main/${path}`;
-    host.querySelectorAll('.src-tab').forEach((btn) => {
-      btn.classList.toggle('is-active', (btn as HTMLElement).dataset.tab === tab);
+    const activePath = computed(() => (activeTab() === 'library' ? libraryPath ?? '' : labPath));
+    const activeText = computed(() =>
+      activeTab() === 'library' ? (libraryText ?? '') : (labText ?? ''),
+    );
+
+    const copyCode = async () => {
+      try {
+        await navigator.clipboard.writeText(activeText());
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1400);
+      } catch {
+        setCopied(false);
+      }
+    };
+
+    const tabButton = (tab: 'library' | 'lab', label: string) =>
+      ButtonBuilder()
+        .attr('type', 'button')
+        .role('tab')
+        .aria('selected', () => String(activeTab() === tab))
+        .class(() => (activeTab() === tab ? 'src-tab is-active' : 'src-tab'))
+        .text(label)
+        .on('click', () => {
+          setCopied(false);
+          setActiveTab(tab);
+        });
+
+    const card = View('r-card')
+      .attr('heading', labels.heading)
+      .children(
+        Div()
+          .class('src-chrome')
+          .children(
+            Div()
+              .class('src-chrome-bar')
+              .children(
+                Div()
+                  .class('src-tabs')
+                  .role('tablist')
+                  .children(
+                    libraryText ? tabButton('library', labels.libraryTab) : null,
+                    labText ? tabButton('lab', labels.labTab) : null,
+                  ),
+                Span().class('src-chrome-path').text(activePath),
+                ButtonBuilder()
+                  .attr('type', 'button')
+                  .class('src-copy')
+                  .text(() => (copied() ? labels.copied : labels.copy))
+                  .on('click', () => void copyCode()),
+              ),
+            Div().class('src-body').ref(bodyRef),
+          ),
+        View('p')
+          .class('src-github')
+          .children(
+            View('a')
+              .attr('href', () => `https://github.com/chaxus/arche/blob/main/${activePath()}`)
+              .attrs({ target: '_blank', rel: 'noopener noreferrer' })
+              .text(labels.github),
+          ),
+      )
+      .build();
+
+    host.replaceChildren(card);
+
+    createEffect(() => {
+      const container = bodyRef.current;
+      if (!container) return;
+      const text = activeText();
+      const showCallouts = activeTab() === 'library' ? callouts : [];
+      container.replaceChildren(...buildCodeView(text, showCallouts, localeId));
     });
-    copyBtn.textContent = labels.copy;
-  };
-
-  paint(defaultTab === 'library' ? 'library' : 'lab');
-
-  host.querySelectorAll('.src-tab').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const tab = (btn as HTMLElement).dataset.tab as 'library' | 'lab';
-      paint(tab);
-    });
-  });
-
-  copyBtn.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(currentText);
-      copyBtn.textContent = labels.copied;
-      window.setTimeout(() => {
-        copyBtn.textContent = labels.copy;
-      }, 1400);
-    } catch {
-      copyBtn.textContent = labels.copy;
-    }
   });
 
   const setActiveCallout = (line: number | null) => {
+    const body = bodyRef.current;
+    if (!body) return;
     body.querySelectorAll('.wt-line.is-callout').forEach((node) => {
       const el = node as HTMLElement;
       const n = Number(el.dataset.line);
@@ -275,37 +303,44 @@ export function mountSource(
   return {
     calloutLines: callouts.map((c) => c.line),
     setActiveCallout,
+    dispose: disposeRoot,
   };
 }
 
-function renderCode(text: string, callouts: SourceCallout[], localeId: string): string {
+function buildCodeView(text: string, callouts: SourceCallout[], localeId: string): HTMLElement[] {
   const lines = text.replace(/\n$/, '').split('\n');
   const calloutSet = new Set(callouts.map((c) => c.line));
-  const linesHtml = lines
-    .map((line, idx) => {
-      const n = idx + 1;
-      const active = calloutSet.has(n);
-      return `<div class="wt-line${active ? ' is-callout' : ''}" data-line="${n}"><span class="wt-n">${n}</span><code>${escapeHtml(line || ' ')}</code></div>`;
-    })
-    .join('');
 
-  const notes =
-    callouts.length === 0
-      ? ''
-      : `<ol class="wt-notes">${callouts
-          .map((c) => {
-            const tip = localeId === 'cn' ? c.cn : c.en;
-            return `<li><strong>L${c.line}</strong> — ${escapeHtml(tip)}</li>`;
-          })
-          .join('')}</ol>`;
+  const codeEl = Div()
+    .class('wt-code')
+    .role('region')
+    .children(
+      lines.map((line, idx) => {
+        const n = idx + 1;
+        return Div()
+          .class(calloutSet.has(n) ? 'wt-line is-callout' : 'wt-line')
+          .data('line', String(n))
+          .children(
+            Span().class('wt-n').text(String(n)),
+            View('code').text(line || ' '),
+          );
+      }),
+    )
+    .build();
 
-  return `<div class="wt-code" role="region">${linesHtml}</div>${notes}`;
-}
+  if (callouts.length === 0) return [codeEl];
 
-function escapeHtml(s: string): string {
-  return s
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+  const notesEl = View('ol')
+    .class('wt-notes')
+    .children(
+      callouts.map((c) =>
+        Li().children(
+          View('strong').text(`L${c.line}`),
+          ` — ${localeId === 'cn' ? c.cn : c.en}`,
+        ),
+      ),
+    )
+    .build();
+
+  return [codeEl, notesEl];
 }

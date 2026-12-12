@@ -1,5 +1,7 @@
 /** Interactive concept visualizers for RoPE, GQA, and KV cache. */
 
+import { t } from '../locale';
+
 export type VisualizerKind = 'rope' | 'gqa' | 'kv';
 
 type Copy = {
@@ -15,80 +17,41 @@ type Copy = {
   showNoCache?: string;
 };
 
-const EN: Record<VisualizerKind, Copy> = {
-  rope: {
-    hint: 'Drag two positions. RoPE rotates Q and K — their relative distance falls out of the angle between them.',
-    posLabel: 'Query position',
-    keyLabel: 'Key position',
-    queryLabel: '',
-    kvLabel: '',
-    stepLabel: '',
-    caption: ({ qPos, kPos, rel, deg }) =>
-      `Q@${qPos} · K@${kPos} → Δpos=${rel}, relative angle ≈ ${deg}°. Same Δpos → same Q·K geometry.`,
-  },
-  gqa: {
-    hint: 'Fewer KV heads than query heads: each KV head is shared by a group of queries (Llama 3.2 1B style: 32 Q / 8 KV).',
-    posLabel: '',
-    keyLabel: '',
-    queryLabel: 'Query heads (shown)',
-    kvLabel: 'KV heads',
-    stepLabel: '',
-    caption: ({ q, kv, group }) =>
-      `${q} query heads share ${kv} KV heads → group size ${group}. Decode-time cache shrinks.`,
-  },
-  kv: {
-    hint: 'Prefill writes the prompt once. Decode only appends. Toggle the gray “no cache” row to feel the recompute tax.',
-    posLabel: '',
-    keyLabel: '',
-    queryLabel: '',
-    kvLabel: '',
-    stepLabel: 'Decode step',
-    caption: ({ prompt, step, cached, recompute }) =>
-      `cache holds ${cached} positions after ${step} new token(s). Without cache you’d redo ~${recompute} attentions over the prompt.`,
-    noCache: 'No cache (recompute)',
-    withCache: 'With KV cache',
-    showNoCache: 'Show no-cache row',
-  },
-};
-
-const CN: Record<VisualizerKind, Copy> = {
-  rope: {
-    hint: '拖两个位置。RoPE 旋转 Q 和 K——相对距离会从夹角里读出来。',
-    posLabel: 'Query 位置',
-    keyLabel: 'Key 位置',
-    queryLabel: '',
-    kvLabel: '',
-    stepLabel: '',
-    caption: ({ qPos, kPos, rel, deg }) =>
-      `Q@${qPos} · K@${kPos} → Δpos=${rel}，相对角约 ${deg}°。相同 Δpos → 相同 Q·K 几何。`,
-  },
-  gqa: {
-    hint: 'KV 头少于 query 头：每个 KV 头被一组 query 共享（Llama 3.2 1B：32 Q / 8 KV）。',
-    posLabel: '',
-    keyLabel: '',
-    queryLabel: '展示的 Query 头',
-    kvLabel: 'KV 头',
-    stepLabel: '',
-    caption: ({ q, kv, group }) =>
-      `${q} 个 query 头共享 ${kv} 个 KV 头 → 每组 ${group} 个。解码时 cache 更小。`,
-  },
-  kv: {
-    hint: 'Prefill 写一次 prompt；Decode 只追加。可开关灰行「无 cache」，对比重算成本。',
+function copyFor(kind: VisualizerKind, _localeId: string): Copy {
+  if (kind === 'rope') {
+    return {
+      hint: t('viz.rope.hint'),
+      posLabel: t('viz.rope.posLabel'),
+      keyLabel: t('viz.rope.keyLabel'),
+      queryLabel: '',
+      kvLabel: '',
+      stepLabel: '',
+      caption: (state) => t('viz.rope.caption', state),
+    };
+  }
+  if (kind === 'gqa') {
+    return {
+      hint: t('viz.gqa.hint'),
+      posLabel: '',
+      keyLabel: '',
+      queryLabel: t('viz.gqa.queryLabel'),
+      kvLabel: t('viz.gqa.kvLabel'),
+      stepLabel: '',
+      caption: (state) => t('viz.gqa.caption', state),
+    };
+  }
+  return {
+    hint: t('viz.kv.hint'),
     posLabel: '',
     keyLabel: '',
     queryLabel: '',
     kvLabel: '',
-    stepLabel: '解码步数',
-    caption: ({ prompt, step, cached, recompute }) =>
-      `新增 ${step} 个 token 后 cache 有 ${cached} 格；无 cache 大约要重做 ~${recompute} 次对 prompt 的注意力。`,
-    noCache: '无 cache（重算）',
-    withCache: '有 KV cache',
-    showNoCache: '显示无 cache 行',
-  },
-};
-
-function copyFor(kind: VisualizerKind, localeId: string): Copy {
-  return (localeId === 'cn' ? CN : EN)[kind];
+    stepLabel: t('viz.kv.stepLabel'),
+    caption: (state) => t('viz.kv.caption', state),
+    noCache: t('viz.kv.noCache'),
+    withCache: t('viz.kv.withCache'),
+    showNoCache: t('viz.kv.showNoCache'),
+  };
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(
