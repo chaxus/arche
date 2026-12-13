@@ -185,146 +185,154 @@ Move on to [Tokenizer](/tokenizer/) to split real text into the integer IDs from
     id: 'tokenizer',
     ep: '02',
     title: 'Tokenizer',
-    summary: 'Why tokenize, how labs cut text, how to judge quality, and why the official table.',
+    summary: 'Why text must be cut into subwords, a hand-worked BPE merge walkthrough, UTF-8 byte fallback, tradeoffs, and what open models ship.',
     script: 'chapters/01-inference/ep02_tokenizer.py',
     partId: 'trunk',
     estimatedMinutes: 22,
     demo: 'tokenizer',
     markdown: `## Idea
 
-The **tokenizer table** is cut rules plus a vocab: each text piece maps to an integer id and back. It is the first table you choose or train when building from zero.
+Computers only compute on numbers, not raw characters. A **tokenizer** is the very first gate of an LLM: it slices any text into pieces (**tokens**) and maps each piece to a fixed integer ID using a **vocabulary table**. When the model outputs new integer IDs, the **exact same table** decodes them back into readable text.
 
-Everything downstream—embeddings, pretraining cost, inference—locks to this id space. Swap the table mid-flight and you are roughly rebuilding embeds and running a heavy retrain.
+When building a model from scratch, the tokenizer is the **first foundation you freeze**—embedding row count, output head width, and effective context length are all locked to this integer ID space.
 
-Open decoders usually grow the table as: corpus mix → pretokenizer → byte base → BPE merges → specials → freeze and version → then embed and pretrain. In this course you get a tiny teach-BPE to *see* growth, plus Llama’s finished table for the running example.
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 126" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="Tokenizer encode and decode pipeline">
+  <defs>
+    <marker id="tok-arr-en" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1l8 4-8 4z" fill="var(--ran-color-text-secondary, #555)" />
+    </marker>
+  </defs>
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="8" y="18" width="122" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="69" y="47" font-weight="600">Raw text</text>
+    <text x="69" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">"I love AI"</text>
+    <path d="M130 54h22" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#tok-arr-en)" />
+    <rect x="156" y="18" width="146" height="72" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="229" y="47" font-weight="600">Subword cut (BPE)</text>
+    <text x="229" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">["I", " love", " AI"]</text>
+    <path d="M302 54h22" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#tok-arr-en)" />
+    <rect x="328" y="18" width="146" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="401" y="47" font-weight="600">Integer IDs</text>
+    <text x="401" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">[40, 3021, 15592]</text>
+    <path d="M474 54h22" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#tok-arr-en)" />
+    <rect x="500" y="18" width="102" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="551" y="47" font-weight="600">Embed + Trunk</text>
+    <text x="551" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">Predict next ID</text>
+    <path d="M602 54h22" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#tok-arr-en)" />
+    <rect x="628" y="18" width="104" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="680" y="47" font-weight="600">Same table decode</text>
+    <text x="680" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">Back to text</text>
+    <text x="370" y="114" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">encode turns text into integers; decode turns integers back—both must lock to the same table</text>
+  </g>
+</svg>
+</figure>
 
-### Cut and number
+### 1. Why not split by single characters or whole words?
 
-Tokenizer table = **cut rules + vocab (piece ↔ id)**.
+Both extremes fail quickly in practice:
 
-1. **Cut** — text → tokens  
-2. **Number** — tokens → fixed integer ids  
-
-Encode before the model; decode with the **same** table. Specials (BOS/EOS/tools) are ids too.
-
-\`\`\`mermaid
-flowchart LR
-  text[text] --> cut[cut]
-  cut --> ids[token ids]
-  ids --> emb[embedding row i]
-  emb --> stack[rest of net]
-  stack --> ids2[new ids]
-  ids2 --> back[decode]
-\`\`\`
-
-No table ⇒ embedding has no row indices; next-token pretraining has no vocab.
-
-### Growing the table from zero
-
-Open decoders mostly use **byte-level BPE** (GPT/Llama family). From-scratch order:
-
-| Step | What you do | What it fixes |
+| Strategy | Example (\`"unbelievable"\`) | Fatal flaw |
 | --- | --- | --- |
-| **1. Corpus mix** | code / EN / CJK / math / web… | which pieces enter the vocab; which languages compress |
-| **2. Pretokenizer regex** | spaces, digits, punct, CJK | structure; Chinese UX |
-| **3. Base symbols** | UTF-8 **256 bytes** | universal coverage, reversible |
-| **4. BPE merges** | merge most frequent adjacent pairs to target size | compression |
-| **5. Specials** | BOS/EOS/pad/tool marks | chat/agent protocols |
-| **6. Freeze + version** | write \`tokenizer.json\` / merges | embedding rows & checkpoints lock to this id space |
-| **7. Then embed + pretrain** | set \`vocab_size\`, build embedding, train | **changing the table ≈ rebuild embeds + heavy retrain** |
+| **By character / byte** | \`['u','n','b','e','l','i','e','v','a','b','l','e']\` (12 tokens) | Tiny vocab (256 bytes), but **sequences explode in length**—attention scales quadratically and wastes context just spelling words. |
+| **By whole word** | \`['unbelievable']\` (1 token) | Short sequences, but **infinite vocab**: plurals, typos, camelCase code (\`getUserById\`), and new slang overflow into \`<UNK>\` (unknown), blinding the model. |
+| **Subwords (Byte BPE)** | \`['un', 'believ', 'able']\` (3 tokens) | **Sweet spot**: common words stay whole, rare words and code split into reusable stems, and **256 UTF-8 base bytes** guarantee zero \`<UNK>\` for any language or emoji. |
 
-This course (same path):
+This also explains a famous real-world quirk: **why do LLMs struggle to count the \`r\`s in \`"strawberry"\`?** Because the tokenizer slices it into \`["str", "aw", "berry"]\`—the model sees three opaque integer IDs rather than individual letters.
 
-- **How a table is grown:** \`arche/teach_bpe.py\` trains a tiny table so you see generation  
-- **The Llama example’s finished table:** official Llama 3.2 tokenizer paired with its weights
+### 2. Hand-worked example: how Byte BPE grows a vocabulary
 
-### What makes a good table
+**Byte Pair Encoding (BPE)** is simple enough to run by hand: **start from the 256 raw UTF-8 bytes, repeatedly find the most frequent adjacent pair in the corpus, merge it into a new token ID, and stop at your target vocab size.**
 
-**Must-haves**
+Try a tiny corpus \`"aaabdaaabac"\`:
 
-- **Reversible:** encode→decode recovers normal text.  
-- **Coverage:** any byte string representable.  
-- **Stable:** same text → same ids.  
-- **Train-time identity:** same table for pretrain, finetune, and infer.
+1. **Initial sequence** (length 11): \`a a a b d a a a b a c\`
+2. **Merge 1**: \`(a, a)\` appears most (4×) → mint new ID **\`X = "aa"\`** → **\`X a b d X a b a c\`** (length 9).
+3. **Merge 2**: \`(X, a)\` appears 2× → mint **\`Y = "Xa" = "aaa"\`** → **\`Y b d Y b a c\`** (length 7).
+4. **Merge 3**: \`(Y, b)\` appears 2× → mint **\`Z = "Yb" = "aaab"\`** → **\`Z d Z a c\`** (length 5).
 
-**Tradeoffs** (there is no single score):
+Three merges compress length from 11 to 5, and expanding \`Z → Yb → Xab → aaab\` recovers the original string **losslessly**.
 
-| Concern | Plain meaning | Impact on the whole model |
+Why does **UTF-8 byte fallback** matter for multilingual text? An ASCII letter takes 1 UTF-8 byte, whereas a Chinese character like \`"猫"\` takes **3 bytes** (\`[231, 140, 171]\`). If Chinese is underrepresented in the tokenizer corpus, those 3 bytes never merge into one token—so a single Chinese character costs 2–3 tokens, making non-English text slower and more expensive.
+
+### 3. Seven steps to build a production vocabulary from zero
+
+| Step | What you do | What it controls |
 | --- | --- | --- |
-| **Compression / fertility** | fewer tokens better; fertility = pieces/word | longer effective context; cheaper train/infer |
-| **Parity** | similar meaning shouldn’t explode across languages | unfair ⇒ short effective context, expensive, undertrained |
-| **Domain fit** | code/math/CJK not shredded | vertical ceiling |
-| **Structure** | indent, JSON, URLs, numbers | tools & code |
-| **Vocab size** | often 32K–200K+ | shorter seqs vs **embed params ∝ V×D** and fatter softmax |
-| **Special design** | clear chat/tool boundaries | alignment & agents |
-| **Downstream** | loss/evals under same trunk | one final referee |
+| **1. Corpus mix** | Balance English, CJK, code, math, web text | Which pieces merge and which languages compress well |
+| **2. Pretokenizer regex** | Split spaces, digits, punctuation, CJK boundaries first | Prevents \`"cat."\` and \`"cat?"\` from colliding; keeps digits clean for math |
+| **3. 256-byte base** | Seed vocab with UTF-8 bytes \`0..255\` | 100% coverage, reversible, zero \`<UNK>\` |
+| **4. BPE merges** | Merge top adjacent pairs up to target \`vocab_size\` (e.g. 128K) | Compression ratio and sequence length |
+| **5. Special tokens** | Append control IDs (\`<|begin_of_text|>\`, \`<|eot_id|>\`, tool tags) | Unforgeable boundaries for system/user/assistant turns and tool calls |
+| **6. Freeze & version** | Save \`tokenizer.json\` + merges and lock the version | All downstream IDs lock here |
+| **7. Embed & pretrain** | Build embedding table of size \`vocab_size\` and train | **Swapping tables mid-way ≈ trashing embeddings & retraining** |
 
-“Good” balances compression, parity, size, and downstream—not one leaderboard number.
+### 4. Judging and improving a tokenizer
 
-### Improving the table · whole-model impact
+**Four non-negotiables**: **reversible** (encode → decode recovers text), **full coverage** (no \`<UNK>\`), **deterministic**, and **identical across pretrain, fine-tune, and inference**.
 
-| Lever | How | Whole-model impact |
+Beyond that, every design is a **tradeoff**:
+- **Compression / fertility** (pieces per word): fewer tokens mean longer effective context and lower cost.
+- **Language parity**: equivalent sentences across languages should not blow up in token count.
+- **Structure preservation**: 4-space code indents, JSON punctuation, and digit grouping matter hugely for code and tool use.
+- **Vocab size \`V\`**: typically \`32K–200K\`. Larger \`V\` shortens sequences, but **embedding and LM-head params scale as \`V × D\`** (in Llama 3.2 1B, \`128,256 × 2,048\` is 262M params—over a quarter of the entire model!).
+
+| Improvement lever | How | Whole-model impact |
 | --- | --- | --- |
-| **Corpus mix** | more code/CJK/math | those domains compress & learn better; others may regress |
-| **Pretokenizer** | digit/CJK-friendly regex | often beats blindly growing V |
-| **Larger V** | more merges | shorter sequences; fatter embed/LM head; more VRAM |
-| **Append specials** | grow table tail; keep old ids | **expand embedding rows** and keep training |
-| **Change algorithm family** | BPE ↔ Unigram… | **new table**; rebuild embeds; retrain |
-| **Extend inherited table** | append domain pieces | cheaper than full reset |
+| **Adjust corpus mix** | Add more code / CJK / math | Better fertility in target domains; slight shift elsewhere |
+| **Tune pretokenizer regex** | Protect indents, digits, CJK boundaries | Often beats blindly growing \`V\` |
+| **Append special tokens** | Add at table tail without shifting old IDs | Expand embedding rows and continue training |
+| **Swap algorithm / re-index** | BPE ↔ Unigram or fresh retrain | **Old weights break completely**; rebuild embeds & retrain |
 
-Frontier-from-zero practice: freeze the tokenizer after data goals are clear → set \`vocab_size\` → embed → pretrain. Mid-flight table swaps are extremely expensive.
+### 5. What open models ship
 
-### What open models do
-
-Most sit in **byte BPE / tiktoken-like** land; differences are corpus and regex, not “words vs characters” as the main split.
-
-| Model / line | Engine & size | Notes |
+| Model family | Engine & size | Notes |
 | --- | --- | --- |
-| **GPT-4 / 3.5** | tiktoken \`cl100k\` ~100K | open cut library; table bound to model |
-| **GPT-4o** | \`o200k\` ~200K | generation bump; **new table ≠ old embeds** |
-| **Llama 3 / 3.2** | byte BPE 128K+ | **course example**; factory-paired with weights |
-| **Qwen** | BPE ~150K-class | self-trained; multilingual + tool specials |
-| **DeepSeek-V3** | byte BPE ~128K | pretok/corpus for multilingual compression |
-| **Kimi K2** | tiktoken-like ~163K | Han-friendlier regex |
-| **Legacy BERT** | WordPiece | encoder era; **not interchangeable** with decoder BPE |
-| **Some multilingual** | Unigram + SentencePiece | still used; different rules |
+| **Llama 3 / 3.2** | Byte BPE (tiktoken-style), **128K+** | **Course running example**; 4× larger than Llama 2 (32K) for better multilingual & code compression |
+| **GPT-4 / GPT-4o** | \`cl100k\` (~100K) → \`o200k\` (~200K) | Doubled vocab across generations for non-English efficiency; incompatible across tables |
+| **Qwen 2.5 / 3** | Byte BPE, **~152K** | Strong Chinese/code compression + rich chat/tool specials |
+| **DeepSeek-V3** | Byte BPE, **~128K** | Tuned pretokenizer and multilingual corpus balance |
+| **Kimi K2** | tiktoken-style, **~163K** | Han-friendlier pretokenizer regex |
+| **Legacy BERT / SentencePiece** | WordPiece / Unigram | Encoder-era or multilingual stacks; incompatible with decoder BPE |
 
-Consensus: trainers ship one table with the recipe; users only load that checkpoint’s tokenizer; next gens often grow V and improve multilingual/code regex.
+### 6. In this course
 
-### In this course
-
-\`\`\`bash
-python chapters/01-inference/ep02_teach_bpe.py
-\`\`\`
+Two companion scripts:
+1. **Grow a tiny BPE table offline**: \`chapters/01-inference/ep02_teach_bpe.py\` (core in \`arche/teach_bpe.py\`), printing every merge step live.
+2. **Inspect the official Llama 3.2 tokenizer**: \`chapters/01-inference/ep02_tokenizer.py\`.
 
 \`\`\`python
 from arche.tokenizer import load_tokenizer
 tok = load_tokenizer()
 ids = tok.encode("The cat sat on the mat.")
-\`\`\`
-
-\`\`\`bash
-huggingface-cli login
-python chapters/01-inference/ep02_tokenizer.py
+print(ids, "->", tok.decode(ids))
 \`\`\`
 
 ## Run
 
+Run the zero-network teaching BPE first:
+
 \`\`\`bash
 python chapters/01-inference/ep02_teach_bpe.py
+\`\`\`
+
+Then try the official Llama 3.2 tokenizer (requires accepting the Llama 3.2 license on Hugging Face):
+
+\`\`\`bash
 huggingface-cli login
 python chapters/01-inference/ep02_tokenizer.py
 \`\`\`
 
-Optional: \`export HF_ENDPOINT=https://hf-mirror.com\`
+Optional mirror: \`export HF_ENDPOINT=https://hf-mirror.com\`
 
 ## Fix
 
-Official table: license / login / mirror. Teaching BPE needs no network.
+- **401 / 403 on \`ep02_tokenizer.py\`**: accept the Llama 3.2 license on Hugging Face and run \`huggingface-cli login\`. \`ep02_teach_bpe.py\` needs no network.
+- **Shape mismatch after changing \`vocab_size\`**: checkpoint embedding rows are locked to the exact official vocabulary size.
 
 ## Next
 
-**Embedding** (\`/embedding/\`): after the vocab is frozen, how to build the embedding table from zero, judge it, improve it, and what open models do.
+**Embedding** (\`/embedding/\`): once the vocabulary is frozen and text becomes integer IDs, how the model turns each integer into a high-dimensional float vector.
 
 `,
   },

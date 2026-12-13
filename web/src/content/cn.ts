@@ -185,153 +185,156 @@ uv run pytest tests/test_config.py -q
     id: 'tokenizer',
     ep: '02',
     title: '分词器',
-    summary: '为什么分词、业界怎么切、如何评判，以及为何必须用官方表。',
+    summary: '为什么必须先切词再编号？手算 BPE 合并过程，看懂 UTF-8 字节底、词表权衡与业界主流方案。',
     script: 'chapters/01-inference/ep02_tokenizer.py',
     partId: 'trunk',
     estimatedMinutes: 22,
     demo: 'tokenizer',
     markdown: `## 要点
 
-**分词表**就是切分规则加词表：每个文字片段对应一个整数 id，可逆。从零建模型时，这是你要选定或训出的**第一张表**。
+计算机底层只能算数字，不认识汉字和英文字母。**分词器（Tokenizer）** 是整个大语言模型流水线的第一道关卡：它负责把任意一段文字切成一串片段（Token），再按一张固定的**词表（Vocabulary）**把每个片段翻译成唯一的整数编号（ID）；等模型吐出新编号后，再用**同一张词表**把编号翻回人类能读的文字。
 
-嵌入、预训练、推理成本都绑在这套 id 空间上。中途换表，大致等于重建嵌入再做大重训。
+从零造一个模型时，词表是**第一个必须冻结下来的地基**——后面嵌入表有多少行、最后一层输出多少个候选打分、一次对话能塞进多少字，全部绑在这套整数编号上。
 
-开放 decoder 常见流程：语料配比 → 预分词 → 字节底 → BPE 合并 → specials → 冻结版本 → 再嵌入与预训练。本课用微型 teach-BPE 看「表怎么长」，Llama 成品表作贯穿例子。
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 126" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="Tokenizer encode and decode pipeline">
+  <defs>
+    <marker id="tok-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1l8 4-8 4z" fill="var(--ran-color-text-secondary, #555)" />
+    </marker>
+  </defs>
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="8" y="18" width="122" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="69" y="47" font-weight="600">原始文本</text>
+    <text x="69" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">"我爱 AI"</text>
+    <path d="M130 54h22" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#tok-arr)" />
+    <rect x="156" y="18" width="146" height="72" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="229" y="47" font-weight="600">分词切块 (BPE)</text>
+    <text x="229" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">["我", "爱", " AI"]</text>
+    <path d="M302 54h22" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#tok-arr)" />
+    <rect x="328" y="18" width="146" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="401" y="47" font-weight="600">整数编号 (IDs)</text>
+    <text x="401" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">[37046, 54026, 15836]</text>
+    <path d="M474 54h22" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#tok-arr)" />
+    <rect x="500" y="18" width="102" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="551" y="47" font-weight="600">嵌入 + 主干</text>
+    <text x="551" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">算新 ID</text>
+    <path d="M602 54h22" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#tok-arr)" />
+    <rect x="628" y="18" width="104" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="680" y="47" font-weight="600">同一张表解码</text>
+    <text x="680" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">还原成文字</text>
+    <text x="370" y="114" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">encode（编码）把文字变整数，decode（解码）把整数变回文字；全流程必须锁死同一份词表</text>
+  </g>
+</svg>
+</figure>
 
-### 切与编号
+### 一、为什么不能直接「按字切」或「按单词切」？
 
-分词表 = **切分规则 + 词表（片段 ↔ id）**。
+刚开始接触大模型的人常会问：直接把每个字母/汉字当成一个编号，或者把字典里每个英文单词编一个号，不行吗？两种极端做法都会踩大坑：
 
-1. **切** — 文字 → token  
-2. **编号** — token → 固定整数 id  
+| 切分思路 | 例子（\`"unbelievable"\`） | 致命问题 |
+| --- | --- | --- |
+| **按单个字符/字节切** | \`['u','n','b','e','l','i','e','v','a','b','l','e']\`（12 块） | 词表极小（只需 256 个字节），但**序列长得离谱**——注意力计算量随长度平方暴涨，模型读完一段话光拼字母就耗尽上下文窗口。 |
+| **按完整单词切** | \`['unbelievable']\`（1 块） | 序列很短，但**词表会无限膨胀**：英文加复数/过去式、代码里的 \`getUserById\`、错别字、新网络热词永远收不完；没见过的词全变成 \`<UNK>\`（未知），模型直接变瞎。 |
+| **按子词切（BPE，业界主流）** | \`['un', 'believ', 'able']\`（3 块） | **黄金平衡**：常见词一整块存下，生僻词/代码自动拆成几个高频词根拼出来；底层用 **256 个 UTF-8 字节兜底**，全世界任何文字、表情符号、代码都能无损表示，永远没有 \`<UNK>\`。 |
 
-进模型前编码，出模型后用**同一张表**解码。BOS/EOS/工具调用等特殊符也是表里的 id。
+顺便解开一个著名的现实谜题：**为什么大模型经常数不清 \`"strawberry"\` 里有几个 \`r\`？** 因为在分词器眼里，\`"strawberry"\` 被切成了 \`["str", "aw", "berry"]\` 这 3 个整数 ID，模型从头到尾看到的都是 3 块整体积木，根本没有逐个字母去数！
 
-\`\`\`mermaid
-flowchart LR
-  text[文字] --> cut[切]
-  cut --> ids[token id]
-  ids --> emb[嵌入第 i 行]
-  emb --> stack[后面整网]
-  stack --> ids2[新 id]
-  ids2 --> back[解码]
-\`\`\`
+### 二、手算一遍：字节级 BPE 到底怎么「长」出一张词表？
 
-没有这张表，嵌入没有合法行号，预训练目标（下一 token）也没有词表可对。
+**字节级 BPE（Byte-level Byte Pair Encoding）** 听起来吓人，其实算法简单到小学生都能手算——核心只有一句话：**从 256 个基础字节出发，反复找出语料里出现最频繁的相邻一对，把它们粘成一个新编号，直到词表达到目标大小。**
 
-### 从零长出这张表
+假设我们的全部训练语料只有一行短短的字符串 \`"aaabdaaabac"\`（把每个字符先当成原始字节编号）：
 
-开放 decoder 主流是 **字节级 BPE**（思路与 GPT/Llama 同族）。从零时顺序大致是：
+1. **初始序列**（长度 11）：\`a a a b d a a a b a c\`
+2. **第 1 轮合并**：统计所有相邻对，\`(a, a)\` 出现最多（4 次）→ 发明新编号 **\`X = "aa"\`**，替换后序列缩成 **\`X a b d X a b a c\`**（长度 9）。
+3. **第 2 轮合并**：统计新序列，\`(X, a)\` 出现 2 次、\`(a, b)\` 出现 2 次 → 发明新编号 **\`Y = "Xa" = "aaa"\`**，序列缩成 **\`Y b d Y b a c\`**（长度 7）。
+4. **第 3 轮合并**：统计新序列，\`(Y, b)\` 出现 2 次 → 发明新编号 **\`Z = "Yb" = "aaab"\`**，序列缩成 **\`Z d Z a c\`**（长度 5）。
+
+你看：仅仅合并 3 轮，长度就从 11 压到了 5，而且把 \`Z → Yb → Xab → aaab\` 一层层展开就能**100% 无损还原原文**！
+
+再补一个对中文读者非常关键的底层事实：**UTF-8 字节底**。在计算机 UTF-8 编码里，一个英文字母占 1 个字节，而一个汉字（比如 \`"猫"\`）占 **3 个字节**（\`[231, 140, 171]\`）。如果训练分词器时中文语料给得太少，这 3 个字节没机会被 BPE 合并成一个整字，结果**一个汉字就要消耗 2~3 个 token**（这就是早期英文为主的模型读中文又贵、上下文又短的根本原因）。
+
+### 三、从零造一张生产级词表的 7 个步骤
+
+工业界（GPT / Llama / Qwen / DeepSeek）训一张正式词表，严格按下面 7 步走：
 
 | 步骤 | 做什么 | 决定了什么 |
 | --- | --- | --- |
-| **1. 定语料配比** | 代码 / 中英 / 数学 / 网页…各多少 | 哪些片段会进词表、哪种语言更「省 token」 |
-| **2. 预分词正则** | 空格、数字、标点、CJK 怎么先切开 | 结构是否被切坏；中文体验差不差 |
-| **3. 底层符号** | UTF-8 **256 字节**起（或等价） | 任意文本可表示，可逆 |
-| **4. BPE 合并** | 反复合并语料上最常见的相邻 pair，直到目标词表大小 | 词表内容与压缩能力 |
-| **5. 特殊符** | \`<|begin_of_text|>\`、EOS、pad、工具标记… | 对话/代理协议 |
-| **6. 冻结并版本化** | 写出 \`tokenizer.json\` / merges，打版本号 | 此后嵌入行数、检查点都按此 id 空间 |
-| **7. 再训嵌入与整网** | 词表定了才能定 \`vocab_size\`、建嵌入、开预训练 | **换表 ≈ 重做嵌入与大量训练** |
+| **1. 定语料配比** | 决定英文、中文、代码、数学、网页各占多少比例 | 哪些片段高频出现、哪种语言更「省 token」 |
+| **2. 预分词正则** | 在 BPE 之前先把空格、数字、标点、汉字边界切开 | 防止把 \`"cat."\` 和 \`"cat?"\` 混成两个词；数字按 1–3 位切开以免算术崩坏 |
+| **3. 256 字节打底** | 把 UTF-8 的 0–255 全部作为基础词表 | 任意语言/emoji/二进制文本 100% 可表示且可逆 |
+| **4. 跑 BPE 合并** | 反复合并最高频相邻对，直到目标词表大小（如 128K） | 词表压缩率与序列长度 |
+| **5. 注入特殊符** | 在词表尾部预留特殊控制 ID（如 \`<|begin_of_text|>\`、\`<|eot_id|>\`、工具调用标记） | 模型靠这些**不可被普通正文伪造的特殊 ID**区分「系统提示 / 用户提问 / 助手回答 / 话到哪结束」 |
+| **6. 冻结并版本化** | 保存 \`tokenizer.json\` 与合并表，打上版本号 | 从这一刻起，ID 空间锁死 |
+| **7. 再建嵌入并预训练** | 按冻结后的 \`vocab_size\` 创建嵌入表，开始预训练 | **中途换词表 ≈ 整张嵌入表作废并重训** |
 
-本课（同一条路）提供两层：
+### 四、怎么评判一张分词表好不好？
 
-- **表怎么长出来**：\`arche/teach_bpe.py\` 在小语料上真训一张表（看生成过程）  
-- **Llama 例子的成品表**：官方 Llama 3.2 分词，与权重出厂一对
+**四条底线**（缺一不可）：**可逆**（encode 再 decode 还原原文）、**全覆盖**（不出现 \`<UNK>\`）、**确定稳定**（同一段话每次编出相同 ID）、**全链路一致**（预训练、微调、推理必须用同一份表）。
 
-### 什么样的分词表算好
+跨过底线后，好坏是一组**工程权衡**：
+- **压缩率（Fertility，平均一个词拆成几片）**：同样意思用的 token 越少，上下文窗口越长、训练推理越省钱。
+- **多语言公平性**：同一句话中文和英文的 token 数不能差太远，否则中文用户的有效上下文直接缩水。
+- **结构保全**：代码缩进（4 个空格合为一个 token）、JSON 符号、数字位宽不能被切得稀碎。
+- **词表大小 \`V\` 的两难**：常见 \`32K–200K\`。\`V\` 越大序列越短，但**嵌入表和输出层参数量正比于 \`V × D\`**（比如 Llama 3.2 1B 的 \`128,256 × 2,048\` 单嵌入表就占了 2.6 亿参数，超过全模型四分之一！），最后一步 Softmax 也更耗显存。
 
-**底线（不满足就不能上前沿管线）**
-
-- **可逆**：正常文本 encode→decode 能还原（允许官方声明的规范化）。  
-- **覆盖**：任意字节序列有表示。  
-- **稳定**：同一文本多次编码一致。  
-- **与训练一致**：预训练/微调/推理用同一张表；id 空间不偷偷改。
-
-**权衡**（没有单一分数）：
-
-| 关切 | 人话 | 对整模的影响 |
+| 改进杠杆 | 怎么做 | 对整模的影响 |
 | --- | --- | --- |
-| **压缩 / fertility** | 同样文字更少 token 更好；fertility = 平均一词几片 | 上下文更长、训练/推理更省；反之浪费窗口与算力 |
-| **语言公平** | 中英等同义句 token 数别差太远 | 不公平 → 某语言有效上下文短、贵、难学好 |
-| **领域适配** | 代码、公式、CJK 不被切得稀碎 | 垂直能力上限 |
-| **结构保全** | 缩进、JSON、URL、数字 | 工具调用与代码能力 |
-| **词表大小** | 常见 32K–200K+ | 越大通常越省 token，但**嵌入参数 ∝ V×D**，softmax 更贵 |
-| **特殊符设计** | 对话/工具边界清晰 | 对齐与代理行为 |
-| **下游指标** | 同架构下预训练 loss、评测 | 最终裁判之一 |
+| **调语料配比** | 提高中文/代码/数学比例 | 对应领域 token 变省，但其他领域可能轻微变长 |
+| **优化预分词正则** | 保护缩进、数字位宽、CJK 边界 | 性价比最高，常比盲目扩大词表更有效 |
+| **表尾追加特殊符** | 旧 ID 不动，只在末尾加新 ID | 只需把嵌入表扩几行并继续微调，无需从零重训 |
+| **更换算法族或重排旧 ID** | BPE 换 Unigram 或重训全新表 | **旧权重全部对不上行号**，必须重建嵌入并大规模重训 |
 
-「好」常在压缩、公平、词表大小、下游之间权衡。
+### 五、主流开源模型都在用什么分词表？
 
-### 改进分词 · 对大模型整体的影响
-
-| 改进杠杆 | 怎么做 | 整模影响 |
+| 模型家族 | 路线与词表规模 | 工程特点 |
 | --- | --- | --- |
-| **换/重训语料配比** | 加代码、加中文、加数学 | 对应域 fertility↓，能力更容易涨；别的域可能变差 |
-| **调预分词正则** | 数字整段、CJK 更友好 | 结构与公平；常比「盲目加大词表」更划算 |
-| **加大词表** | 更多 merges / 更大 V | 序列变短；嵌入与 LM head 变胖；显存↑ |
-| **加特殊符** | 表尾追加，旧 id 不动 | 嵌入要**扩行并继续训**；旧检查点要迁移 |
-| **换算法族** | BPE ↔ Unigram 等 | **整张表作废**，必须重建嵌入并重训 |
-| **继承并扩展** | 在旧表尾加域内高频片 | 迁移成本低于推倒重来 |
+| **Llama 3 / 3.2** | Byte BPE（tiktoken 风格），**128K+** | **本课贯穿例子**；相比 Llama 2 的 32K 扩到 128K，多语言和代码压缩率大幅提升 |
+| **GPT-4 / GPT-4o** | \`cl100k\`（~100K）→ \`o200k\`（~200K） | 换代时把词表翻倍以大幅压缩非英语 token；新旧表权重不互通 |
+| **Qwen 2.5 / 3** | 自研 Byte BPE，**~152K** | 中文与代码压缩率极高，内置丰富的对话与工具调用特殊符 |
+| **DeepSeek-V3** | Byte BPE，**~128K** | 针对中英与代码做了专门的预分词与语料配比优化 |
+| **Kimi K2** | tiktoken 风格，**~163K** | 专门优化了中文正则切分边界 |
+| **早期 BERT / 传统多语言** | WordPiece / Unigram（SentencePiece） | 编码器时代或部分多语言模型常见，与现代解码器 BPE 规则不同 |
 
-从零对接前沿时的实务顺序：先定数据与目标语言/域 → 再定词表 → 词表冻结后再定 \`vocab_size\`、嵌入、开预训练。中途换表成本极高。
+### 六、本课两层代码怎么跑
 
-### 业界与开源常见做法
-
-大家多在 **字节 BPE / tiktoken 系**里抠语料与正则，而不是「有的按词、有的按字」分家。
-
-| 模型 / 系 | 引擎与规模 | 做法要点 |
-| --- | --- | --- |
-| **GPT-4 / 3.5** | tiktoken BPE \`cl100k\` ~100K | 切法库开源；表与模型绑定 |
-| **GPT-4o** | \`o200k\` ~200K | 换代扩表，多语言更省；**新表 ≠ 旧嵌入** |
-| **Llama 3 / 3.2** | 字节 BPE，128K+ | **本课例子**；官方 \`tokenizer\` 与权重出厂一对 |
-| **Qwen** | BPE ~150K 级 | 自训表；强调多语言与工具特殊符 |
-| **DeepSeek-V3** | 字节 BPE ~128K | 调预分词/语料做多语言压缩 |
-| **Kimi K2** | tiktoken 风 ~163K | 汉字更友好的正则 |
-| **老 BERT 系** | WordPiece | 编码器时代；与 decoder BPE **表不互通** |
-| **部分多语言** | Unigram + SentencePiece | 仍见；和 BPE 规则不同，不能混装 |
-
-共识（人话）：训模型的人写进配方、不和别家表混用；用模型的人只加载该检查点自带的分词器；新一代常「更大词表 + 更好的多语言/代码 正则」。
-
-### 本课代码
-
-教学训表（从零看生成，无需 HF）：
-
-\`\`\`bash
-python chapters/01-inference/ep02_teach_bpe.py
-\`\`\`
-
-核心在 \`arche/teach_bpe.py\`：256 字节起 → 合并高频 pair → encode/decode → 打印 fertility。
-
-官方例子表：
+本课配套两个脚本：
+1. **亲手长出一张微型 BPE 表**（无需联网、无需下载模型）：\`chapters/01-inference/ep02_teach_bpe.py\`（核心实现在 \`arche/teach_bpe.py\`），直观打印每一轮合并了哪一对字节、长度怎么一步步缩短。
+2. **加载 Llama 3.2 官方成品词表**：\`chapters/01-inference/ep02_tokenizer.py\`，用官方词表亲手 \`encode\` / \`decode\` 中英文句子，观察每个词被切成了什么 ID。
 
 \`\`\`python
 from arche.tokenizer import load_tokenizer
-tok = load_tokenizer()  # meta-llama/Llama-3.2-1B
+tok = load_tokenizer()
 ids = tok.encode("The cat sat on the mat.")
-assert tok.decode(ids)  # 可逆检查
-\`\`\`
-
-\`\`\`bash
-huggingface-cli login
-python chapters/01-inference/ep02_tokenizer.py
+print(ids, "->", tok.decode(ids))
 \`\`\`
 
 ## 动手
 
+先跑零依赖的教学 BPE（看词表怎么一步步合并出来）：
+
 \`\`\`bash
 python chapters/01-inference/ep02_teach_bpe.py
+\`\`\`
+
+再试 Llama 3.2 官方分词器（需先在 Hugging Face 同意 Llama 3.2 协议并登录）：
+
+\`\`\`bash
 huggingface-cli login
 python chapters/01-inference/ep02_tokenizer.py
 \`\`\`
 
-大陆网络可：\`export HF_ENDPOINT=https://hf-mirror.com\`
+国内网络可加镜像：\`export HF_ENDPOINT=https://hf-mirror.com\`
 
 ## 翻车
 
-官方表：许可 / login / \`401\` / 镜像。教学 BPE 不需网络。
+- **\`ep02_tokenizer.py\` 报 401 / 403**：未在 Hugging Face 页面点同意 Llama 3.2 协议，或未执行 \`huggingface-cli login\`；教学脚本 \`ep02_teach_bpe.py\` 完全离线不需要登录。
+- **自己乱改 \`vocab_size\` 加载官方权重报错**：权重里的嵌入矩阵行数和官方词表严格绑定，改 1 行都会形状不匹配。
 
 ## 下一章
 
-**嵌入层**（\`/cn/embedding/\`）：词表冻结后，嵌入表如何从零生成、怎样算好、如何改进及开源怎么做。
+**嵌入层**（\`/cn/embedding/\`）：词表冻结、拿到整数 ID 之后，模型怎么通过查表把整数变成高维浮点向量。
 
 `,
   },
