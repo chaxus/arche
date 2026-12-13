@@ -32,3 +32,17 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: npx wrangler pages deploy dist --project-name=arche --branch=main
+
+      - name: Ping IndexNow
+        continue-on-error: true
+        run: |
+          node -e '
+            const fs = require("fs");
+            const xml = fs.readFileSync("web/dist/sitemap.xml", "utf8");
+            const urls = [...new Set([...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map(m => m[1].trim()).filter(u => u.startsWith("https://arche.chaxus.com/")))];
+            fetch("https://api.indexnow.org/indexnow", {
+              method: "POST",
+              headers: { "Content-Type": "application/json; charset=utf-8" },
+              body: JSON.stringify({ host: "arche.chaxus.com", key: "cb30c621dcde529f27ab5c51bf78e577", keyLocation: "https://arche.chaxus.com/cb30c621dcde529f27ab5c51bf78e577.txt", urlList: urls })
+            }).then(r => console.log("IndexNow:", urls.length, "URLs, HTTP", r.status));
+          '
