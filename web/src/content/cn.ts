@@ -1243,7 +1243,7 @@ python chapters/01-inference/ep09_stack.py
 ## 动手
 
 \`\`\`bash
-python chapters/01-inference/ep10_weights.py
+python chapters/01-inference/ep10_load_weights.py
 \`\`\`
 
 ## 翻车

@@ -1147,7 +1147,7 @@ Legacy PyTorch \`.bin\` files use Python \`pickle\` (arbitrary code execution ri
 ## Run
 
 \`\`\`bash
-python chapters/01-inference/ep10_weights.py
+python chapters/01-inference/ep10_load_weights.py
 \`\`\`
 
 ## Fix
