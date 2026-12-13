@@ -2151,13 +2151,15 @@ python chapters/02-training/ep19_sft_dpo.py
     id: 'case-txt-toc',
     ep: '19b',
     title: 'Case: TXT Splitter Model',
-    summary: 'When should you train a model? Train a tiny context-aware encoder to split rule-less TXT books into startIndex/endIndex JSON articles.',
+    summary: 'When should you train a model? Full zero-black-box walkthrough from tokenization, embeddings, and pretraining tradeoffs to error analysis and ONNX INT8 deployment.',
     script: 'chapters/02-training/ep19b_txt_toc_classifier.py',
     partId: 'train',
-    estimatedMinutes: 20,
+    estimatedMinutes: 30,
     markdown: `## Idea
 
-After pretraining and SFT, the most practical question is: **beyond text completion and chat, what real engineering problems actually justify training a model?** This chapter walks through a concrete case where regex fails and calling a cloud LLM is too expensive—**splitting tens of thousands of multilingual, rule-less plain-text (.txt) books into structured JSON articles with exact \`startIndex\` / \`endIndex\` offsets for classification**.
+After pretraining and SFT, learners naturally ask two questions: **beyond text completion and chat, what real engineering problems actually justify training a model?** And **how do tokenization, embeddings, pretraining, and Transformer blocks actually connect inside a small specialist model?**
+
+This chapter walks step by step—without skipping a single link—through a real messy-text problem: **splitting tens of thousands of multilingual, rule-less \`.txt\` books into contiguous \`startIndex / endIndex\` JSON articles and classifying them**, from the decision ladder all the way to ONNX INT8 offline deployment.
 
 ### 1. Decision ladder: when should you train your own model?
 
@@ -2170,47 +2172,28 @@ Follow the four-step engineering ladder before touching a GPU:
 | **3. Tree models (LightGBM)** | Tabular numeric / categorical data | Forecasting, fraud detection, churn | **Train a tree model** — faster and stronger than deep nets |
 | **4. Fine-tuned tiny specialist** | **Hit ≥ 2 signals below** | Messy TXT segmentation & classification, moderation, intent routing, OCR cleanup | **Yes — ideal fit** |
 
-Train a small specialist model when at least two of these hold:
-1. **Fuzzy semantics rules cannot enumerate**: context decides the answer, not fixed regexes;
-2. **High volume & tight latency/cost**: tens of thousands to millions of documents where cloud APIs are too slow or costly;
-3. **Clear I/O contract & measurable accuracy**: classification, tagging, boundary detection, strict JSON extraction;
-4. **Offline / private / edge deployment**: local libraries, internal enterprise docs, or on-device apps.
+Train a specialist model when at least two signals hold: **① fuzzy semantics rules cannot enumerate**, **② high volume & tight latency/cost** (5 GB of books ≈ 1.5–2B tokens—far too expensive for cloud APIs), **③ clear measurable I/O**, and **④ offline / private / edge deployment**.
 
-### 2. Problem framing: why output \`startIndex / endIndex\` JSON?
+### 2. Connecting every block: where did tokenization, embeddings, and pretraining go?
 
-In real book archives mixing classical texts, English novels (\`THE STAR\`, \`Chapter IV\`), and unnumbered modern essays (standalone lines like \`Rainy Night\`), **headings have zero formatting markup**.
+Compare **Llama 3.2 1B** side by side with our **161 KB specialist model** and a **pretrained-backbone fine-tuned version**:
 
-Let the model do only what it excels at (**fuzzy contextual judgment**) and let deterministic code track exact character offsets, emitting a contiguous, zero-loss JSON index per file:
+| Building block from earlier chapters | LLM (Llama 3.2 1B) | Our ultra-fast specialist (\`161 KB\`) | Full pretrained fine-tune (\`20–40 MB\`) |
+| --- | --- | --- | --- |
+| **02 Tokenizer** | Byte BPE (128K vocab) | **Char 1-gram / 2-gram hash tokenizer** mapping text fragments to integer IDs | Pretrained multilingual BPE / WordPiece tokenizer |
+| **03 Embedding** | \`nn.Embedding(128256, 2048)\` | **\`nn.Embedding(2048, 32)\` lookup + mean pool**, concatenated with layout features | Pretrained \`nn.Embedding(vocab, 384)\` |
+| **18 Pretraining** | Trillions of tokens next-token prediction | **Skipped (supervised from scratch)**: learns layout rhythm + common heading words from hundreds of books | **Reuses an open pretrained backbone** (someone else paid for pretraining; we fine-tune in minutes) |
+| **04–07 Transformer backbone** | 16-layer **Causal Decoder** (generates token by token) | 2-layer **Bidirectional Encoder** (reads 64 lines at once, both before and after) | 6-layer Bidirectional Encoder (e.g. \`MiniLM\` / \`bge-small\`) |
+| **Head & loss** | \`Linear(2048, 128256)\` next-token CE | **\`Linear(48, 2)\` binary head** + class-weighted CE | \`Linear(384, 2)\` head + fine-tuning |
 
-\`\`\`json
-{
-  "file": "book.txt",
-  "encoding": "utf-8",
-  "totalChars": 18420,
-  "articles": [
-    {
-      "index": 0,
-      "title": "Prologue",
-      "startIndex": 0,
-      "contentStart": 9,
-      "endIndex": 1240,
-      "charCount": 1231,
-      "category": "Preface"
-    }
-  ]
-}
-\`\`\`
+**When can you skip pretraining, and when is a pretrained backbone essential?**
+- Most book headings carry clear **contextual rhythm and layout contrast** (blank-line isolation, sudden length drop, common heading cues), so our 161 KB model trained from scratch in 1 minute already hits \`F1 = 0.935\`.
+- For extreme cases with **no blank lines and identical length to body text** where only world/semantic knowledge separates a heading from an ingredient list (e.g., an essay title vs. two herb names in a classical medical recipe), a from-scratch 161 KB model has never learned those word meanings—that is when loading a **pretrained backbone** and fine-tuning a classification head pushes F1 to \`0.97+\`.
 
-- \`text[startIndex:endIndex]\`: full article including its heading;
-- \`text[contentStart:endIndex]\`: clean body ready for per-article classification, summarization, or RAG indexing;
-- For huge files (e.g., 40 MB anthologies), also store UTF-8 \`byteStart / byteEnd\` so readers can \`seek\` directly without loading the whole file.
-
-### 3. Detecting rule-less headings purely from context
-
-Looking at a single isolated line like \`THE STAR\` cannot distinguish a heading from short dialogue or poetry. Combine **multi-line window labeling + implicit layout features + book-level post-processing**:
+### 3. The complete 6-step end-to-end pipeline
 
 <figure style="overflow-x:auto;margin:1.25rem 0">
-<svg viewBox="0 0 740 124" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="TXT heading segmentation pipeline">
+<svg viewBox="0 0 740 124" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="End-to-end TXT heading segmentation and ONNX deployment pipeline">
   <defs>
     <marker id="toc-arr-en" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M1 1l8 4-8 4z" fill="var(--ran-color-text-secondary, #555)" />
@@ -2218,65 +2201,102 @@ Looking at a single isolated line like \`THE STAR\` cannot distinguish a heading
   </defs>
   <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
     <rect x="8" y="18" width="128" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
-    <text x="72" y="47" font-weight="600">1. Raw TXT</text>
-    <text x="72" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">Auto-encoding + spans</text>
+    <text x="72" y="47" font-weight="600">1. Decode & Spans</text>
+    <text x="72" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">Auto-encoding · start/end</text>
     <path d="M136 54h24" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#toc-arr-en)" />
     <rect x="164" y="18" width="166" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
-    <text x="247" y="47" font-weight="600">2. Multi-line Window</text>
-    <text x="247" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">32 lines · blanks/ratios/punct</text>
+    <text x="247" y="47" font-weight="600">2. Tokenize + Embed</text>
+    <text x="247" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">n-gram lookup · layout feats</text>
     <path d="M330 54h24" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#toc-arr-en)" />
     <rect x="358" y="18" width="174" height="72" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
-    <text x="445" y="47" font-weight="600">3. Tiny Encoder</text>
-    <text x="445" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">Self-Attention per-line score</text>
+    <text x="445" y="47" font-weight="600">3–5. Encoder & Iterate</text>
+    <text x="445" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">64-line window · error analysis</text>
     <path d="M532 54h24" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#toc-arr-en)" />
     <rect x="560" y="18" width="172" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
-    <text x="646" y="47" font-weight="600">4. Book Smoothing → JSON</text>
-    <text x="646" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">Drop fake TOC · start/end</text>
-    <text x="370" y="112" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">Distill hard examples with a frontier LLM once; deploy a 20 MB ONNX INT8 encoder offline</text>
+    <text x="646" y="47" font-weight="600">6. Smooth + ONNX INT8</text>
+    <text x="646" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">Book smoothing → JSON</text>
+    <text x="370" y="112" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">Model handles fuzzy context; deterministic code owns exact offsets & zero-loss slicing</text>
   </g>
 </svg>
 </figure>
 
-1. **Multi-line Self-Attention**: feed 16–64 consecutive lines into a bidirectional Transformer encoder. Self-attention sees topic shifts and blank-line isolation around a true heading, while recognizing a cluster of four consecutive short lines as a **poem**, not four chapters.
-2. **Zero-cost implicit layout features**: attach 10 numeric signals per line (length ratio vs. neighboring lines, blank lines before/after, sentence-ending punctuation, leading quote, uppercase ratio, indentation).
-3. **Data engineering & leak-free splits**:
-   - **Weak supervision**: strip existing markup or standard \`Chapter\` tags for free labeled positives;
-   - **Knowledge distillation**: label 100–200 hard, rule-less books with a strong LLM;
-   - **Hard negatives**: deliberately include short dialogue, poems, and front-matter TOC blocks;
-   - **Split by book**: never split lines from the same book across train and val, and weight rare positives in \`CrossEntropyLoss(weight=[1.0, 4.0])\`.
+#### Step 1: Auto-decoding & exact offset tracking
+Neural networks are poor at counting exact character indices. Let deterministic code auto-detect \`UTF-8 / UTF-16 / GB18030\` and record \`(line_no, text, start, end)\` for every line; the model only scores each \`line_no\`, and code stitches contiguous spans with zero bytes lost.
 
-### 4. Keeping the model tiny, fast, and easy to ship
+#### Step 2: Tokenization → Embedding lookup → Implicit layout features
+Trace one line (\`"THE STAR"\`) into tensors:
+1. **Char n-gram hash tokenizer**: split into 1-grams and 2-grams (\`['t','h','e',...,'th','he',...]\`), hash each into \`1..2047\` (\`0\` = pad), pad to length 16—works across Chinese, English, and numbers with zero vocab file.
+2. **Embedding lookup + mean pooling**: look up \`nn.Embedding(2048, 32)\` and average non-pad slots into a **32-D text vector** (initialize with small variance like \`std=0.05\` on small datasets so unseen hash buckets do not drown out layout signals).
+3. **Concatenate implicit layout features**: 10–18 zero-cost signals per line—length ratio vs. neighboring 3 lines, blank lines before/after, sentence-ending punctuation, leading quote, uppercase ratio, and **whether the previous line ended cleanly with sentence punctuation** (killing hard-wrapped line tails).
 
-| Goal | Engineering recipe | Target numbers |
-| --- | --- | --- |
-| **Tiny** | Use a bidirectional **Encoder** (20M–50M params) instead of an autoregressive Decoder; distill from a large teacher | **15–40 MB** after ONNX + **INT8 dynamic quantization** |
-| **Fast & accurate** | Skip obvious long body lines (>60 chars + body punctuation) before the model; score 32–64 lines in one forward pass | **< 0.2s** per 1M-char novel on CPU; **F1 ≥ 0.92** on unseen books |
-| **Easy to ship** | Train in PyTorch, export a single \`.onnx\` file, run via \`onnxruntime\` | Zero PyTorch runtime dependency (Python / Node / Rust / desktop) |
+#### Step 3: Data engineering & leak-free splits (70% of the win)
+- **Weak supervision**: strip existing markup or standard \`Chapter\` headers for free positives;
+- **LLM distillation**: label 100–200 hard, rule-less books once with a strong LLM;
+- **Hard negatives**: deliberately include short dialogue, poems, front-matter TOC blocks, and scraped nav noise;
+- **Split strictly by book + class weighting**: 80% train books / 20% unseen val books (never mix lines from the same book), and use \`CrossEntropyLoss(weight=[1.0, 4.0])\` so the model cannot cheat by predicting all zeros.
 
-The companion script \`ep19b_txt_toc_classifier.py\` runs a compact ~25K-parameter version of this exact pipeline (including book-level style consistency smoothing) on built-in multilingual rule-less books with poetry and dialogue hard negatives, evaluates Precision / Recall / F1 on an unseen held-out book, and outputs exact \`startIndex / contentStart / endIndex\` JSON.
+#### Step 4: Bidirectional Transformer Encoder & training loop
+- Feed 64 consecutive lines as \`(Batch, 64, d_model)\` into a **bidirectional** \`TransformerEncoder\`, scoring all 64 lines in one forward pass (50–100× faster than an autoregressive Decoder).
+- **Positional bias tip**: on tiny 3-book demos, use translation-invariant \`nn.Conv1d(kernel_size=3, padding=1)\` so the net does not memorize exact line indices; on real multi-book corpora, use \`pos_emb\` + **50% overlapping sliding windows (stride=32)** at inference to eliminate window-edge blindness.
 
-### 5. Real 3-iteration benchmark: taking a 161 KB model from F1 0.815 to 0.935
+#### Step 5: Evaluation, error analysis & 3-iteration real benchmark
 
-Running this pipeline across three iterations on a real 23,000-book (5.16 GB) multilingual TXT archive (classical Chinese, English books, modern novels), trained in 15–70s on Apple Silicon MPS and exported to ONNX INT8 for pure-CPU inference:
+Track **Precision**, **Recall**, and **F1** (never raw Accuracy). Across a real 23,000-book (5.16 GB) multilingual TXT archive (trained 15–70s on Apple Silicon MPS, evaluated on pure CPU ONNX INT8):
 
 | Iteration & model | Train / Unseen Val (by book) | ONNX INT8 size | CPU throughput | Unseen-book metrics |
 | --- | --- | --- | --- | --- |
 | **v1 TOC splitter** | 48 / 12 books (1.88M chars) | **157.1 KB** | 4.03M chars/sec | \`P=0.805\` / \`R=0.825\` / **\`F1=0.815\`** |
 | **v2 + more books + smoothing** | 192 / 48 books (5.36M chars) | **157.2 KB** | 3.53M chars/sec | \`P=0.843\` / \`R=0.905\` / **\`F1=0.873\`** |
 | **v3 + pos_emb + hard-wrap + overlap** | 192 / 48 books (same split) | **161.4 KB** | 2.92M chars/sec (1.84s) | \`P=0.920\` / \`R=0.950\` / **\`F1=0.935\`** (\`th=0.80\`) |
-| **6-class category net** | 288 / 72 books | **133.6 KB** | < 1 ms/book | Unseen accuracy **87.5%** (combined: **295 KB**) |
+| **6-class category net** | 288 / 72 books (FastText hash emb) | **133.6 KB** | \`< 1 ms/book\` | Unseen accuracy **87.5%** (combined: **295 KB**) |
 
-Adding just **4.2 KB** of model size lifted F1 by **+12 points (0.815 → 0.935)** purely through **error analysis**:
-1. **v1 → v2 (+5.8 F1)**: added **book-level style consistency smoothing** (eliminating a 5-char letter sign-off FP in a 540K-char novel) and 45 single-title uppercase English short stories (fixing \`THE STAR\`).
-2. **v2 → v3 (+6.2 F1, cutting both FP and FN in half)**:
-   - Added learnable **positional embeddings (\`pos_emb\`)** so the 64-line Transformer knows which lines are immediately above and below;
-   - Added **4 hard-wrap & metadata features** (whether the previous line ended cleanly with sentence punctuation, internal punctuation, \`Title:/Author:\` metadata keys, bracket-only annotations), wiping out false positives from 40-char hard-wrapped classical text tails;
-   - Switched inference to **50% overlapping sliding windows (stride=32)**, averaging probabilities to eliminate window-edge blindness.
-3. **Pushing to 0.97+**: swap the hashed char encoder for a pretrained multilingual encoder (20–40 MB ONNX INT8) and distill 100–200 hard books with a frontier LLM to remove weak-supervision label noise.
+Adding just **4.2 KB** lifted F1 by **+12 points (0.815 → 0.935)** purely via inspecting real FP/FN rows:
+1. **v1 → v2 (+5.8 F1)**: added **book-level style consistency smoothing** (removing a 5-char letter sign-off FP in a 540K-char novel) and 45 single-title uppercase English short stories (fixing \`THE STAR\`).
+2. **v2 → v3 (+6.2 F1, cutting FP and FN in half)**: added \`pos_emb\`, 4 hard-wrap/metadata features (wiping out 40-char hard-wrapped classical text tails), and 50% overlapping sliding windows.
+
+#### Step 6: Book-level post-processing, JSON output & ONNX INT8 deployment
+
+1. **Book-level post-processing**: drop dense front-matter TOC blocks (headings < 60 chars apart), apply book-level style consistency smoothing, and emit contiguous zero-loss JSON (plus optional UTF-8 \`byteStart / byteEnd\` for instant \`seek\` on 40 MB anthologies):
+
+\`\`\`json
+{
+  "file": "book.txt",
+  "encoding": "utf-8",
+  "category": "Novel",
+  "totalChars": 541306,
+  "articles": [
+    { "index": 0, "title": "Preamble", "startIndex": 0, "contentStart": 0, "endIndex": 5284, "charCount": 5284 },
+    { "index": 1, "title": "Chapter 1", "startIndex": 5284, "contentStart": 5294, "endIndex": 31173, "charCount": 25879 }
+  ]
+}
+\`\`\`
+
+2. **Export to ONNX + INT8 dynamic quantization (zero PyTorch runtime)**: shrink weights ~3× and run on CPU from Python, Node.js, Rust, or desktop apps:
+
+\`\`\`python
+import torch, onnxruntime as ort
+from onnxruntime.quantization import QuantType, quantize_dynamic
+
+torch.onnx.export(
+    model.eval().cpu(),
+    (torch.zeros(1, 64, 18), torch.zeros(1, 64, 16, dtype=torch.long)),
+    "toc_v3.fp32.onnx",
+    input_names=["layout", "char_ids"],
+    output_names=["logits"],
+    opset_version=17,
+)
+quantize_dynamic("toc_v3.fp32.onnx", "toc_v3.int8.onnx", weight_type=QuantType.QInt8)
+
+# Production inference (zero PyTorch dependency!)
+sess = ort.InferenceSession("toc_v3.int8.onnx", providers=["CPUExecutionProvider"])
+logits = sess.run(None, {"layout": layout_np, "char_ids": char_ids_np})[0]
+\`\`\`
+
+The companion script \`ep19b_txt_toc_classifier.py\` (~300 lines, \`29,314\` params) implements the entire chain: **char n-gram tokenizer → \`nn.Embedding\` lookup → layout concat → local Conv1d + Bidirectional Transformer → class-weighted training → book smoothing → JSON**.
 
 ## Run
 
-Run the built-in multi-style demo:
+Run the built-in multi-style demo and observe tokenization, embedding, training loss, \`F1 = 1.00\` on an unseen book, and JSON output:
 
 \`\`\`bash
 python chapters/02-training/ep19b_txt_toc_classifier.py

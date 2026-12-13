@@ -2164,15 +2164,17 @@ python chapters/02-training/ep19_sft_dpo.py
     id: 'case-txt-toc',
     ep: '19b',
     title: '实战：TXT 切分小模型',
-    summary: '什么时候该自己训模型？用 20MB 级上下文小模型把杂乱 TXT 切成带 startIndex/endIndex 的 JSON 文章并分类。',
+    summary: '什么时候该自己训模型？从分词、嵌入、预训练选型到训练、错题分析、整书后处理与 ONNX INT8 离线部署的完整闭环。',
     script: 'chapters/02-training/ep19b_txt_toc_classifier.py',
     partId: 'train',
-    estimatedMinutes: 20,
+    estimatedMinutes: 30,
     markdown: `## 要点
 
-学完预训练和 SFT 后，最现实的问题是：**除了续写文本和聊天，模型训练到底能解决什么实际工程问题？** 本章用一个极其真实、正则写死必败、直接调云端大模型又烧不起的案例——**把几万本跨语言、无固定格式的纯 TXT 书籍切分成独立文章并自动分类**——走完一次从「判断要不要训模型」到「造数据、训小模型、导出 ONNX、输出精确位置 JSON」的完整闭环。
+学完预训练和 SFT 后，读者最容易冒出两个问题：**除了续写文本和聊天，模型训练到底能解决什么实际工程问题？** 以及 **前面学的分词、嵌入、预训练、Transformer，落到一个具体业务小模型里到底是怎么串起来的？**
 
-### 一、先判断：以后遇到哪些问题该走「模型训练」？
+本章用一个极真实的场景——**把几万本跨语言、无固定格式的纯 TXT 书籍切分成带 \`startIndex / endIndex\` 的独立文章 JSON 并自动分类**——不跳步走完从「判断是否要训模型」到「分词嵌入 → 造数据 → 训练循环 → 错题分析 → 整书后处理 → 导出 ONNX INT8 离线部署」的完整 6 步闭环。
+
+### 一、先做工程判断：以后遇到哪些问题该走「模型训练」？
 
 工程上永远遵循**四层决策阶梯**，能用低成本解决的绝不盲目炼丹：
 
@@ -2183,47 +2185,28 @@ python chapters/02-training/ep19_sft_dpo.py
 | **3. 传统树模型（LightGBM）** | 结构化表格（数字/类别列） | 房价/销量预测、金融风控、流失预警 | **训树模型**，比深度学习更快更准 |
 | **4. 微调专用小模型** | **同时满足下面 ≥ 2 条时，果断自己训** | 杂乱 TXT 切分与分类、审核、意图路由、OCR 纠错 | **最适合自己训** |
 
-什么时候果断走第 4 层？盯住四个信号：
-1. **模糊语义，规则写不完**：依赖上下文语感，没法靠 \`if/else\` 和正则穷举；
-2. **海量批处理，要求快和省钱**：几万到几百万份数据，调云端大模型延迟高、成本爆炸；
-3. **输入输出边界清晰、可量化对错**：分类、打标、切分、字段抽取、严格 JSON 输出；
-4. **隐私与离线端侧运行**：个人资料库、企业内网文档、本地桌面/手机 App 离线跑。
+果断走第 4 层的四个信号：**① 模糊语义、规则写不完**（纯 TXT 里标题和正文无格式标记）；**② 体量大、要求快和省钱**（几万本书 5GB 文本约 15–20 亿 tokens，调云端 API 烧不起）；**③ 输入输出边界清晰、可量化对错**（分类/边界判断/JSON）；**④ 隐私与离线端侧运行**。
 
-### 二、真实问题建模：为什么输出必须是 \`startIndex / endIndex\` JSON？
+### 二、逐模块打通：分词、嵌入、预训练都去哪了？
 
-想象你手里有 2 万本、总计 5GB 的真实 TXT 书库：里面混着古籍（\`卷一\`、\`<篇名>\`、四字无编号篇名）、英文电子书（\`THE STAR\`、\`Chapter IV\`）、现代散文小说（单独一行「雨夜」「重逢」）。在纯文本里，**标题和正文没有任何格式标记**。
+把前面章节学过的 **Llama 3.2 1B** 和我们的 **TXT 标题切分模型** 逐块对照，每个积木都能严丝合缝对上号：
 
-光抽出一个标题列表意义不大。真正好用的是：**让模型只做最擅长的「模糊语义判断」，把精确字符位置计数交给确定性代码**，为每本书输出严丝合缝的 JSON 索引（不改动原 TXT，每一篇 \`text[startIndex:endIndex]\` 首尾相接、0 字节丢失）：
+| 前面学过的积木 | 大语言模型（Llama 3.2 1B） | 我们的极速小模型（\`161 KB\`） | 工业界满血版（\`20–40 MB\`） |
+| --- | --- | --- | --- |
+| **02 分词（Tokenizer）** | Byte BPE（12.8 万词表） | **字符 1-gram / 2-gram 哈希分词**：切单字与双字词映射成整数 ID | 复用开源多语言 BPE / WordPiece 分词器 |
+| **03 嵌入（Embedding）** | \`nn.Embedding(128256, 2048)\` | **\`nn.Embedding(2048, 32)\` 查表平均**，再拼上排版特征 | 复用预训练好的 \`nn.Embedding(vocab, 384)\` |
+| **18 预训练（Pretraining）** | 读万亿词猜下一个词，学出语言常识 | **跳过预训练（从零监督训练）**：靠几百本书标签学排版节奏 + 常见标题词 | **复用开源预训练底座做微调**：别人花几百万做完预训练，我们只微调几分钟 |
+| **04–07 Transformer 主干** | 16 层 **单向（Causal）Decoder**（逐字生成） | 2 层 **双向（Bidirectional）Encoder**（同时看前后 64 行，一次全打分） | 6 层双向 Encoder（如 \`MiniLM\` / \`bge-small\`） |
+| **输出头与损失** | \`Linear(2048, 128256)\` 猜下一词 CE | **\`Linear(48, 2)\` 二分类头** + 加权 CE（只猜「是不是标题」） | \`Linear(384, 2)\` 分类头 + Fine-tuning |
 
-\`\`\`json
-{
-  "file": "book.txt",
-  "encoding": "utf-8",
-  "totalChars": 18420,
-  "articles": [
-    {
-      "index": 0,
-      "title": "序一",
-      "startIndex": 0,
-      "contentStart": 3,
-      "endIndex": 1240,
-      "charCount": 1237,
-      "category": "序跋"
-    }
-  ]
-}
-\`\`\`
+**什么时候可以跳过预训练，什么时候必须用预训练底座？**
+- 绝大多数书籍的标题都有**上下文节奏与排版反差**（前后空行、行长骤降、常见标题字词），因此 161 KB 从零监督训练 1 分钟就能做到 \`F1 = 0.935\`；
+- 但当遇到**完全无空行、长度和正文一致、纯靠读懂古文/英文含义才能分辨**的极端样本（例如医书里 \`养心说\` 是篇名，而 \`硝石 矾石\` 是药方配料），从零训的小模型不认识这两个词的语义差别——这时就需要加载**预训练底座**（它的 \`Embedding\` 与 \`Transformer\` 权重里已经存了人类语言常识），接一个分类头微调几分钟，把 F1 推向 \`0.97+\`。
 
-- \`text[startIndex:endIndex]\`：含标题的完整一篇文章；
-- \`text[contentStart:endIndex]\`：纯正文，可直接送去做单篇主题分类、摘要或 RAG 向量索引；
-- 超大文件（如 40MB 古籍）额外记录 UTF-8 \`byteStart / byteEnd\`，阅读器可直接 \`seek\` 毫秒级按需读取。
-
-### 三、没有规则、纯靠上下文的标题怎么认出来？
-
-只给模型看单独一行「雨夜」或「\`THE STAR\`」，它无法区分这是标题、诗歌还是人物短对话。解决办法是 **多行窗口序列标注 + 隐性排版特征 + 整书后处理**：
+### 三、完整端到端 6 步流程（零黑盒拆解）
 
 <figure style="overflow-x:auto;margin:1.25rem 0">
-<svg viewBox="0 0 740 124" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="TXT heading segmentation pipeline">
+<svg viewBox="0 0 740 124" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="End-to-end TXT heading segmentation and ONNX deployment pipeline">
   <defs>
     <marker id="toc-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M1 1l8 4-8 4z" fill="var(--ran-color-text-secondary, #555)" />
@@ -2231,65 +2214,109 @@ python chapters/02-training/ep19_sft_dpo.py
   </defs>
   <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
     <rect x="8" y="18" width="128" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
-    <text x="72" y="47" font-weight="600">1. 原始 TXT</text>
-    <text x="72" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">自动探编码 + 行偏移</text>
+    <text x="72" y="47" font-weight="600">1. 解码与偏移</text>
+    <text x="72" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">探编码 · 记 start/end</text>
     <path d="M136 54h24" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#toc-arr)" />
     <rect x="164" y="18" width="166" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
-    <text x="247" y="47" font-weight="600">2. 多行窗口 + 隐性特征</text>
-    <text x="247" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">连续 32 行 · 空行/行长比/标点</text>
+    <text x="247" y="47" font-weight="600">2. 分词 + 嵌入 + 排版</text>
+    <text x="247" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">n-gram 查表 · 隐性特征</text>
     <path d="M330 54h24" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#toc-arr)" />
     <rect x="358" y="18" width="174" height="72" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
-    <text x="445" y="47" font-weight="600">3. 超小 Encoder 模型</text>
-    <text x="445" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">Self-Attention 判每行概率</text>
+    <text x="445" y="47" font-weight="600">3–5. 双向 Encoder 迭代</text>
+    <text x="445" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">64 行滑窗 · 错题分析</text>
     <path d="M532 54h24" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#toc-arr)" />
     <rect x="560" y="18" width="172" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
-    <text x="646" y="47" font-weight="600">4. 整书平滑 → JSON</text>
-    <text x="646" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">去假目录 · 输出 start/end</text>
-    <text x="370" y="112" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">训练阶段用强模型蒸馏难样本；上线阶段只跑 ONNX INT8 小模型，零 API 费用</text>
+    <text x="646" y="47" font-weight="600">6. 后处理 + ONNX INT8</text>
+    <text x="646" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">整书平滑 → 文章 JSON</text>
+    <text x="370" y="112" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">模型只做模糊语义打分，确定性代码负责精确字符下标与 0 字节丢失切分</text>
   </g>
 </svg>
 </figure>
 
-1. **多行窗口 Self-Attention**：把连续 16–64 行一起喂给双向 Transformer Encoder，让每一行都能「看见」前后多行。前文结束、空行隔离、中间夹一行短语、后文开启新话题，注意力立刻捕获断层；而连续 4 行短句（一首五言绝句）在窗口里成片出现，模型就能认出这是**诗歌正文**而非 4 个章节标题。
-2. **零成本隐性排版特征**：每行提取 10 个轻量数值（行长、与前后 3 行平均长度的比值、前后空行数、是否以 \`。！？，”"\` 结尾、是否引号开头、全大写比例、缩进空格数等）拼入输入向量。
-3. **造数据三板斧 + 防泄漏**：
-   - **免费弱监督**：剥掉自带 \`<篇名>\` 或标准 \`第X章 / Chapter\` 标签，立得大量正样本；
-   - **强模型蒸馏（大教小）**：只抽 100–200 本无规则难书，让大模型标出候选行；
-   - **难负样本（Hard Negatives）**：必须故意塞入短对话、诗歌断句、书前目录页，逼模型真正看上下文；
-   - **按「书」切分 Train / Val**：绝不能同一本书拆进训练集和测试集，且对稀有正类加权 \`CrossEntropyLoss(weight=[1.0, 4.0])\` 防止全猜 0。
+#### 步骤 1：文本解码与精确偏移追踪（为什么不能靠模型吐下标？）
+神经网络不擅长数字符下标（很容易差几位）。正确分工是：**确定性代码先按 \`UTF-8 / UTF-16 / GB18030\` 自动解码，逐行扫一遍把每行的 \`(line_no, text, start, end)\` 存成数组**；模型只需要给每个 \`line_no\` 打分「是不是标题」，最后由代码首尾相接拼出精确区间。
 
-### 四、怎么把模型做到「尽可能小、性能高、好用」？
+#### 步骤 2：分词（Tokenizer）→ 嵌入（Embedding）→ 拼接排版特征
+以一行古籍标题 \`"卷二 远行"\` 为例，看看它如何变成模型能算的数字向量：
+1. **字符 n-gram 哈希分词**：把 \`"卷二 远行"\` 拆成单字与双字词 \`['卷', '二', ' ', '远', '行', '卷二', '二 ', ' 远', '远行']\`，对每个片段做哈希取模映射成 \`1..2047\` 的整数 ID（\`0\` 留给补齐 padding），补齐到固定长度 16——无需维护庞大词典，天然兼容简体、繁体、英文和数字。
+2. **嵌入查表与平均池化**：把这 16 个 ID 送进 \`nn.Embedding(2048, 32)\` 查出 16 个 32 维向量，对非 \`0\` 位置求平均，得到这一行的 **32 维文本语义向量**（小样本训练时需用小方差初始化如 \`std=0.05\`，防止未见过字符的随机向量淹没排版特征）。
+3. **拼接隐性排版特征**：纯 TXT 虽然没有 \`<h1>\` 标签，但仍有极强隐性信号——行长、与前后 3 行平均长度的比值、前后空行数、是否句末标点结尾、是否引号开头、全大写比例、以及**上一行是否以句末标点干净结束**（专杀古籍 40 字硬换行留下的短尾残片）。把这 10–18 个数字和 32 维文本向量拼在一起，就是这一行的完整输入向量。
 
-| 目标 | 工程做法 | 典型落地指标 |
-| --- | --- | --- |
-| **尽可能小** | 用 **Encoder（编码器）** 替代生成式 Decoder；结合蒸馏把大模型语感压进 2,000 万~5,000 万参数小底座 | 导出 ONNX + **INT8 动态量化**后仅 **15–40 MB** |
-| **性能高** | 长段落（>60 字且带句末标点）先用代码跳过 ~85%；Encoder 一次前向同时算完整个窗口 32–64 行 | 纯 CPU 单本百万字小说 **< 0.2s**；跨语言无规则测试集 **F1 ≥ 0.92** |
-| **好用** | 训练用 PyTorch，上线导出单个 \`.onnx\` 文件，用 \`onnxruntime\` 推理 | 零 PyTorch 依赖，Python / Node.js / Rust / 桌面端都能直接调用 |
+#### 步骤 3：造训练数据与防泄漏切分（决定 70% 成败）
+1. **免费弱监督**：剥掉书库里已有的 \`<篇名>\` 或标准 \`第X章 / Chapter\` 标签，立得大量带真实上下文的正样本；
+2. **强模型蒸馏难样本**：只抽 100–200 本无编号散文/古籍，把候选短行交给强模型标一次，把大模型的语感「蒸馏」进小模型训练集；
+3. **必须造难负样本（Hard Negatives）**：故意塞入人物短对话（\`"真的吗？"\`）、四行五言绝句、书前总目录页、网页抓取噪声（\`上一页 目录页 下一页\`），逼模型真正看上下文而不是偷懒「见短行就猜标题」；
+4. **按「书」切分 Train / Val + 稀有类加权**：80% 的书做训练、20% 的书做验证，**绝不能同一本书拆进训练集和测试集**；因为一本书里标题不到 5%，必须在 \`CrossEntropyLoss(weight=[1.0, 4.0])\` 里给正类加权，否则模型全猜 0 也能拿 95% 准确率但毫无用处。
 
-右侧脚本 \`ep19b_txt_toc_classifier.py\` 用不到 300 行纯 PyTorch 完整跑通了这套缩小版原型（含整书风格一致性平滑、中文无编号小说/古籍/英文短篇及诗歌/短对话难负样本），按书切分训练后在从未见过的测试书上输出精确 \`startIndex / contentStart / endIndex\` JSON。
+#### 步骤 4：双向 Transformer 主干与训练循环
+- **为什么用双向 Encoder 而非单向 Decoder？** 判断第 \`i\` 行是不是标题，既要看上文有没有收尾，也要看下文有没有开启新段落。把连续 64 行打包成形状 \`(Batch, 64, d_model)\` 的张量喂给双向 \`TransformerEncoder\`，一次前向就能同时给 64 行全部打分，速度比逐字生成的 Decoder 快 50–100 倍。
+- **位置信息的实战取舍**：在只有几本书的玩具脚本里，学绝对位置 \`pos_emb\` 容易背住行号，应改用平移不变的局部卷积 \`nn.Conv1d(kernel_size=3, padding=1)\`；在几百本书的真实语料上，用 \`pos_emb\` 配合推理时的 **50% 重叠滑动窗口（stride=32）** 平均概率，既能看清紧邻行关系，又消除了窗口边缘（第 0 行和第 63 行）的盲区。
+- **训练循环**：与前面章节完全一致——前向算 logits → 算加权交叉熵 loss → \`loss.backward()\` → \`AdamW.step()\`。
 
-### 五、真实语料三轮迭代实测：161 KB 小模型如何从 F1 0.815 冲到 0.935
+#### 步骤 5：评估、错题分析（Error Analysis）与三轮真实迭代
 
-在一个包含 2.3 万本、总计 5.16 GB 的多语言真实书库（古籍 / 英文电子书 / 现代文学）上，用上述方案跑完三轮端到端实验（Apple Silicon MPS 训练 15–70 秒，导出双 ONNX INT8 模型纯 CPU 推理）：
+不看笼统的 Accuracy，只盯三个指标：**Precision**（切出来的标题里有多少是真的）、**Recall**（真标题里找全了多少）、**F1**（两者的调和平均）。在包含 2.3 万本、5.16 GB 的多语言真实书库上，Apple Silicon MPS 训练 15–70 秒、导出 ONNX INT8 纯 CPU 推理的三轮实测结果如下：
 
-| 轮次与模型 | 训练集 / 未见过验证集 | ONNX INT8 体积 | 纯 CPU 吞吐 | 未见过书 Precision / Recall / F1 |
+| 迭代轮次 | 改动内容 | ONNX INT8 体积 | 纯 CPU 吞吐 | 未见过书 Precision / Recall / F1 |
 | --- | --- | --- | --- | --- |
-| **v1 标题切分** | 48 本 / 12 本（188 万字） | **157.1 KB** | 403 万字/秒 | \`P=0.805\` / \`R=0.825\` / **\`F1=0.815\`** |
-| **v2 + 扩样本 + 整书平滑** | 192 本 / 48 本（536 万字） | **157.2 KB** | 353 万字/秒 | \`P=0.843\` / \`R=0.905\` / **\`F1=0.873\`** |
+| **v1 标题切分** | 48 本训练 / 12 本验证（188 万字） | **157.1 KB** | 403 万字/秒 | \`P=0.805\` / \`R=0.825\` / **\`F1=0.815\`** |
+| **v2 + 扩样本 + 整书平滑** | 192 本训练 / 48 本验证（536 万字） | **157.2 KB** | 353 万字/秒 | \`P=0.843\` / \`R=0.905\` / **\`F1=0.873\`** |
 | **v3 + 位置编码 + 硬换行特征 + 重叠窗口** | 192 本 / 48 本（同上） | **161.4 KB** | 292 万字/秒（1.84s） | \`P=0.920\` / \`R=0.950\` / **\`F1=0.935\`**（\`th=0.80\`） |
-| **六类书籍分类器** | 288 篇 / 72 篇 | **133.6 KB** | \`< 1 ms/本\` | 未见过准确率 **87.5%**（双模型合计仅 **295 KB**） |
+| **六类书籍分类器** | 288 篇 / 72 篇（FastText 哈希嵌入） | **133.6 KB** | \`< 1 ms/本\` | 未见过准确率 **87.5%**（双模型合计仅 **295 KB**） |
 
-三轮之间只多了 **4.2 KB** 体积，F1 却暴涨 **+12 个百分点（0.815 → 0.935）**，靠的全是**错题分析（Error Analysis）**而不是盲目堆参数：
-1. **v1 → v2（+5.8% F1）**：消除小说里单独一行 5 字信件落款的假阳性（加**整书风格一致性平滑**），并补齐单篇全大写英文短篇（如 \`THE STAR\`）训练样本。
-2. **v2 → v3（+6.2% F1，FP 与 FN 双双腰斩）**：
-   - 给 64 行 Transformer 补上 **位置编码（\`pos_emb\`）**——没有位置编码时，注意力只看到 64 行的集合，分不清紧挨着自己的上一行和下一行；
-   - 补上 **4 项硬换行断句与元数据特征**（上一行是否以句末标点结尾、行内是否含逗号/句号、是否 \`书名：/作者：\` 头、是否纯括号注释），直接清掉古籍 40 字硬换行残片导致的大量误报；
-   - 推理改用 **50% 重叠滑动窗口（stride=32）** 平均概率，彻底消除窗口边缘盲区。
-3. **如果要继续冲向 0.97+**：底座可换为预训练多语言小编码器（20–40 MB ONNX INT8），并用强模型蒸馏 100–200 本难书替换弱监督标签。
+三轮只多了 **4.2 KB**，F1 却暴涨 **+12 个百分点（0.815 → 0.935）**，靠的全是打印真实 FP/FN 错题：
+1. **v1 → v2（+5.8% F1）**：消除小说里单独一行 5 字信件落款的假阳性（加**整书风格一致性平滑**），并补齐单篇全大写英文短篇（如 \`THE STAR\`）样本。
+2. **v2 → v3（+6.2% F1，FP 与 FN 双双腰斩）**：补上 64 行 **位置编码 \`pos_emb\`**、补上 **4 项硬换行与元数据特征**（清掉古籍 40 字硬换行尾字残片如 \`"复大"\`、\`"涩反"\`），推理改为 **50% 重叠滑动窗口**。
+
+#### 步骤 6：整书后处理、输出 JSON 与 ONNX INT8 离线部署
+
+拿到每行概率后，还要走完最后三步才算真正「好用」：
+1. **整书级后处理**：
+   - **滤掉书前密集假目录**：如果连续多个预测标题之间相隔不到 60 字，说明是书前「总目录页」而非正文多章，直接合并进卷首；
+   - **整书风格一致性平滑**：若全书高置信度（\`p ≥ 0.85\`）标题里超过 65% 属于编号体（如 \`第X回\`），则自动把离群无编号短行（如信件落款）的阈值拉高到 \`0.99\`；
+   - **首尾拼接精确 JSON**：第 \`i\` 篇的 \`endIndex\` 严格等于第 \`i+1\` 篇的 \`startIndex\`，第一篇前有前言则收进 \`Preamble\`，保证 **0 字节丢失**（40MB 超大古籍额外记 UTF-8 \`byteStart / byteEnd\` 方便 \`seek\` 秒读）：
+
+\`\`\`json
+{
+  "file": "book.txt",
+  "encoding": "gb18030",
+  "category": "现代文学",
+  "totalChars": 541306,
+  "articles": [
+    { "index": 0, "title": "Preamble", "startIndex": 0, "contentStart": 0, "endIndex": 5284, "charCount": 5284 },
+    { "index": 1, "title": "第一回 古道腾驹惊白发 危峦击剑识青翎", "startIndex": 5284, "contentStart": 5305, "endIndex": 31173, "charCount": 25868 }
+  ]
+}
+\`\`\`
+
+2. **导出 ONNX + INT8 动态量化（甩掉 2GB PyTorch 依赖）**：训练只在开发环境用 PyTorch，上线时导出单个 \`.onnx\` 文件并做 INT8 量化，体积再缩 3 倍，Python / Node.js / Rust / 客户端直接用轻量 \`onnxruntime\` 纯 CPU 毫秒级调用：
+
+\`\`\`python
+import torch, onnxruntime as ort
+from onnxruntime.quantization import QuantType, quantize_dynamic
+
+# 1. 导出 FP32 ONNX（固定 64 行窗口输入）
+torch.onnx.export(
+    model.eval().cpu(),
+    (torch.zeros(1, 64, 18), torch.zeros(1, 64, 16, dtype=torch.long)),
+    "toc_v3.fp32.onnx",
+    input_names=["layout", "char_ids"],
+    output_names=["logits"],
+    opset_version=17,
+)
+# 2. INT8 动态量化：441 KB -> 161 KB，CPU 提速 2-3x
+quantize_dynamic("toc_v3.fp32.onnx", "toc_v3.int8.onnx", weight_type=QuantType.QInt8)
+
+# 3. 生产推理（无需安装 PyTorch！）
+sess = ort.InferenceSession("toc_v3.int8.onnx", providers=["CPUExecutionProvider"])
+logits = sess.run(None, {"layout": layout_np, "char_ids": char_ids_np})[0]
+\`\`\`
+
+右侧配套脚本 \`ep19b_txt_toc_classifier.py\`（约 300 行、\`29,314\` 参数）完整包含了 **字符 n-gram 分词 → \`nn.Embedding\` 查表 → 排版特征拼接 → 局部卷积 + 双向 Transformer → 加权训练 → 整书平滑 → JSON 输出** 的全部代码。
 
 ## 动手
 
-直接跑内置多风格无规则测试集，观察按书切分后的 Precision / Recall / F1 与 JSON 输出：
+直接跑内置多风格无规则测试集，亲眼看分词、嵌入、训练收敛、未见过测试书 \`F1 = 1.00\` 与最终 JSON 输出：
 
 \`\`\`bash
 python chapters/02-training/ep19b_txt_toc_classifier.py

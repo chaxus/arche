@@ -1,6 +1,8 @@
-"""ep19b — Real-world case study: training a tiny context-aware heading detector
-to split messy, rule-less TXT files into structured JSON articles
-(title, startIndex, contentStart, endIndex).
+"""ep19b — End-to-end real-world case study:
+Tokenization (char n-grams) -> Embedding lookup -> Layout features ->
+Bidirectional Transformer Encoder -> Class-weighted training ->
+Book-level smoothing -> Contiguous [startIndex, contentStart, endIndex] JSON
+-> Optional ONNX INT8 export.
 
 Run (built-in multi-style demo, CPU/MPS, finishes in a few seconds):
     python chapters/02-training/ep19b_txt_toc_classifier.py
@@ -13,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -21,6 +24,7 @@ from pathlib import Path
 import torch
 import torch.nn as nn
 
+CHAR_BUCKETS = 512  # Multilingual char 1-gram/2-gram hash table (0 = pad)
 BODY_END_PUNCT = set("。！？；，、”’\"'.,;:!?…—")
 HEADING_CUE_RE = re.compile(
     r"^(第[零一二三四五六七八九十百千万两\d]+[章节回卷部集篇]|卷[零一二三四五六七八九十\d上下中]|序[一二三\d]*|跋|尾声|番外|chapter\s+\w+|part\s+\w+|prologue|epilogue|\d+(\.\d+)*\s+\S+)",
@@ -56,25 +60,40 @@ def split_line_spans(text: str) -> list[LineSpan]:
     return spans
 
 
-def extract_line_features(spans: list[LineSpan]) -> torch.Tensor:
-    """Zero-cost per-line numeric features (layout + punctuation + contrast).
+def tokenize_line_ngrams(text: str, max_ids: int = 16) -> list[int]:
+    """Step 1 (Tokenizer): turn a line into character 1-gram & 2-gram token IDs.
 
-    Notice why a multi-line Transformer needs these: in plain TXT there is no
-    HTML <h1> tag, only relative length, blank-line isolation, punctuation,
-    and contrast against neighboring lines.
+    Works across Chinese, Classical Chinese, English, and numbers with zero
+    external vocabulary files (0 is reserved for padding).
     """
+    s = text.strip().lower()[:32]
+    if not s:
+        return [0] * max_ids
+    tokens = list(s) + [s[i : i + 2] for i in range(len(s) - 1)]
+    ids: list[int] = []
+    for tok in tokens[:max_ids]:
+        h = int(hashlib.md5(tok.encode("utf-8")).hexdigest()[:8], 16)
+        ids.append((h % (CHAR_BUCKETS - 1)) + 1)
+    while len(ids) < max_ids:
+        ids.append(0)
+    return ids
+
+
+def extract_line_inputs(spans: list[LineSpan]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Build (layout_feats [N, 10], token_ids [N, 16]) for every line in a book."""
     n = len(spans)
     lengths = [len(s.text.strip()) for s in spans]
     feats: list[list[float]] = []
+    tok_ids: list[list[int]] = []
 
     for i, s in enumerate(spans):
         stripped = s.text.strip()
         L = len(stripped)
+        tok_ids.append(tokenize_line_ngrams(stripped))
         if L == 0:
             feats.append([0.0] * 10)
             continue
 
-        # Blank lines immediately before / after
         blank_before = 0
         j = i - 1
         while j >= 0 and lengths[j] == 0:
@@ -87,7 +106,6 @@ def extract_line_features(spans: list[LineSpan]) -> torch.Tensor:
             blank_after += 1
             j += 1
 
-        # Average non-empty neighbor length (within +/- 3 lines)
         nb = [lengths[k] for k in range(max(0, i - 3), min(n, i + 4)) if k != i and lengths[k] > 0]
         avg_nb = (sum(nb) / len(nb)) if nb else float(L)
         len_ratio = min(L / max(avg_nb, 1.0), 3.0) / 3.0
@@ -113,7 +131,7 @@ def extract_line_features(spans: list[LineSpan]) -> torch.Tensor:
             is_all_caps,
             indent,
         ])
-    return torch.tensor(feats, dtype=torch.float32)
+    return torch.tensor(feats, dtype=torch.float32), torch.tensor(tok_ids, dtype=torch.long)
 
 
 def build_synthetic_books() -> list[tuple[str, str, set[int]]]:
@@ -223,18 +241,21 @@ def build_synthetic_books() -> list[tuple[str, str, set[int]]]:
 
 
 class TinyContextHeadingNet(nn.Module):
-    """Tiny multi-line Transformer encoder (~25K params, <100KB FP32).
-
-    Each position in the sequence is one line. Self-attention lets every line
-    inspect surrounding lines (e.g. spotting a 4-line poem vs an isolated
-    short heading between two long paragraphs).
+    """Full mini pipeline: Embedding lookup + layout concat -> Conv1d local
+    position -> Bidirectional Transformer Encoder -> 2-class head (~30K params).
     """
 
-    def __init__(self, in_dim: int = 10, d_model: int = 32, nhead: int = 4, num_layers: int = 2):
+    def __init__(self, layout_dim: int = 10, emb_dim: int = 16, d_model: int = 32, nhead: int = 4, num_layers: int = 2):
         super().__init__()
-        self.proj = nn.Linear(in_dim, d_model)
-        # Translation-invariant local positional context (sees i-1, i, i+1 without memorizing line indices)
+        # Step 2 (Embedding): map char n-gram token IDs -> dense vectors
+        self.tok_emb = nn.Embedding(CHAR_BUCKETS, emb_dim, padding_idx=0)
+        nn.init.normal_(self.tok_emb.weight, mean=0.0, std=0.05)
+        with torch.no_grad():
+            self.tok_emb.weight[0].zero_()
+        self.proj = nn.Linear(layout_dim + emb_dim, d_model)
+        # Translation-invariant local positional context (sees i-1, i, i+1)
         self.local_conv = nn.Conv1d(d_model, d_model, kernel_size=3, padding=1)
+        # Step 3 (Backbone): Bidirectional Transformer Encoder (sees before & after)
         enc_layer = nn.TransformerEncoderLayer(
             d_model=d_model,
             nhead=nhead,
@@ -243,14 +264,17 @@ class TinyContextHeadingNet(nn.Module):
             batch_first=True,
         )
         self.encoder = nn.TransformerEncoder(enc_layer, num_layers=num_layers)
+        # Step 4 (Task Head): 0 = body line, 1 = heading line
         self.head = nn.Linear(d_model, 2)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # x: (B, num_lines, in_dim) -> logits: (B, num_lines, 2)
-        h = self.proj(x)
+    def forward(self, layout: torch.Tensor, tok_ids: torch.Tensor) -> torch.Tensor:
+        # layout: (B, T, 10), tok_ids: (B, T, 16) -> logits: (B, T, 2)
+        e = self.tok_emb(tok_ids)
+        mask = (tok_ids != 0).unsqueeze(-1).float()
+        text_vec = (e * mask).sum(dim=2) / mask.sum(dim=2).clamp(min=1.0)
+        h = self.proj(torch.cat([layout, text_vec], dim=-1))
         h = h + self.local_conv(h.transpose(1, 2)).transpose(1, 2)
-        h = self.encoder(h)
-        return self.head(h)
+        return self.head(self.encoder(h))
 
 
 def segment_to_json(
@@ -313,22 +337,21 @@ def predict_book(
     book_smoothing: bool = True,
 ) -> tuple[list[LineSpan], list[int]]:
     spans = split_line_spans(text)
-    feats = extract_line_features(spans)
+    layout, tok_ids = extract_line_inputs(spans)
     raw_hits: list[tuple[int, float, str]] = []
     model.eval()
     with torch.no_grad():
         for start in range(0, len(spans), window):
-            chunk = feats[start : start + window].unsqueeze(0)
-            probs = torch.softmax(model(chunk), dim=-1)[0, :, 1]
+            l_chunk = layout[start : start + window].unsqueeze(0)
+            t_chunk = tok_ids[start : start + window].unsqueeze(0)
+            probs = torch.softmax(model(l_chunk, t_chunk), dim=-1)[0, :, 1]
             for offset, p in enumerate(probs.tolist()):
                 idx = start + offset
                 txt = spans[idx].text.strip()
                 if txt and p >= threshold:
                     raw_hits.append((idx, p, _line_style(txt)))
 
-    # Book-level style consistency smoothing: if >= 65% of high-confidence
-    # headings follow a numbered pattern, raise the bar for off-style outliers
-    # (such as an isolated letter sign-off inside a novel).
+    # Book-level style consistency smoothing
     if book_smoothing and len(raw_hits) >= 5:
         hi = [st for _, p, st in raw_hits if p >= 0.85]
         if len(hi) >= 4:
@@ -361,16 +384,16 @@ def main() -> None:
     train_samples = []
     for _, text, gold in train_books:
         spans = split_line_spans(text)
-        x = extract_line_features(spans).unsqueeze(0)
+        layout, tok_ids = extract_line_inputs(spans)
         y = torch.tensor([1 if i in gold else 0 for i in range(len(spans))], dtype=torch.long)
-        train_samples.append((x, y))
+        train_samples.append((layout.unsqueeze(0), tok_ids.unsqueeze(0), y))
 
     for epoch in range(1, 81):
         model.train()
         total_loss = 0.0
-        for x, y in train_samples:
+        for l_in, t_in, y in train_samples:
             opt.zero_grad()
-            logits = model(x).squeeze(0)
+            logits = model(l_in, t_in).squeeze(0)
             loss = criterion(logits, y)
             loss.backward()
             opt.step()
@@ -396,7 +419,6 @@ def main() -> None:
     print("\nStructured JSON output:")
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
-    # Optional: run directly on any user-provided TXT file
     if args.file:
         path = Path(args.file)
         text, enc = read_text_auto(path)
