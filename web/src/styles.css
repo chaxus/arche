@@ -653,6 +653,17 @@ r-theme-switch {
   margin: 0.38em 0;
 }
 
+.lesson-prose ol li::marker {
+  font-variant-numeric: lining-nums tabular-nums;
+  font-feature-settings: 'lnum' 1, 'tnum' 1;
+}
+
+.lesson-prose figure {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
 .lesson-prose blockquote {
   margin: 1.3em 0;
   padding: 0.75em 1.1em;

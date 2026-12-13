@@ -9,7 +9,7 @@
 | Plain path | What’s inside |
 | --- | --- |
 | **1 Tables, next-token train, dense bricks** | Tokenizer → embedding → **objective → data → optim → scale** → RMSNorm…stack → load/generate → HF check |
-| **2 Align** | SFT / DPO — steer after the base next-token skill |
+| **2 Align & apply** | SFT / DPO — steer after the base next-token skill, plus a real-world TXT heading-segmentation specialist model (`ep19b`) |
 | **3 Generate & serve faster** | KV cache, RoPE scaling, device/quant/chat, continuous batching, paged KV / CUDA Graph |
 | **4 Frontier structures** | MoE, MLA, frontier checkpoints, sharded loads |
 
@@ -78,6 +78,7 @@ python chapters/01-inference/ep07_swiglu.py
 python chapters/01-inference/ep08_block.py
 python chapters/01-inference/ep09_stack.py
 python chapters/02-training/ep19_sft_dpo.py             # align after base skill
+python chapters/02-training/ep19b_txt_toc_classifier.py # real-world specialist model case study
 python chapters/01-inference/ep12_kv_cache.py           # serve
 python chapters/01-inference/ep13_rope_scaling.py
 python chapters/01-inference/ep16_device_quant_chat.py

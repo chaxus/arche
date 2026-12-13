@@ -31,4 +31,8 @@ Following the overhaul of Part 0 (`00a`–`00f`), Chapter `01` (`overview`), Cha
 
 ## Remaining Follow-ups / Leftovers
 
-- Committed locally only (not pushed or deployed) so the user can review every chapter on `http://localhost:5173` before deciding when to push.
+- Final pre-deploy holistic polish:
+  - Fixed `ep10_weights.py` → `ep10_load_weights.py` in Chapter `10` (`cn.ts` & `en.ts`) discovered during full-repo script-reference audit.
+  - Synced `README.md` with Chapter `19b` (`ep19b_txt_toc_classifier.py`).
+  - Added `.lesson-prose ol li::marker` lining/tabular numerals and `.lesson-prose figure` responsive touch-scroll styling in `web/src/styles.css`.
+  - Pushed to `origin/main` to deploy `arche.chaxus.com`.
