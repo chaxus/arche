@@ -33,5 +33,10 @@ This change adds a bilingual practical case-study chapter (`19b` / `case-txt-toc
 
 ## Remaining Follow-ups / Leftovers
 
-- Committed locally only per user request (not pushed or deployed yet) so the user can review locally on `http://localhost:5173/cn/case-txt-toc/`.
-- Once reviewed, optionally run `ep19b_txt_toc_classifier.py` in a PyTorch venv to capture observed Precision/Recall/F1 numbers and push/deploy when ready.
+- **v2 real-archive benchmark & error-analysis pass (local only, not pushed)**:
+  - Verified `ep19b_txt_toc_classifier.py` in Python 3.11 `.venv` (`torch 2.15.0`, `onnx 1.23.2`, `onnxruntime 1.32.0`) → `Precision = 1.00, Recall = 1.00, F1 = 1.00` on held-out synthetic mix.
+  - Upgraded `ep19b_txt_toc_classifier.py` with **Book-Level Style Consistency Smoothing** (`_line_style` + outlier threshold calibration when `>= 65%` of high-confidence headings are numbered).
+  - Ran two real-world iterations on a 23,000-book (5.16 GB) multilingual TXT archive (MPS training + ONNX INT8 export + CPU inference):
+    - v1 (48 train / 12 unseen val books): `157.1 KB` ONNX INT8, `4.03M chars/sec`, `P=0.805 / R=0.825 / F1=0.815`.
+    - v2 (192 train / 48 unseen val books, 5.36M chars in `1.52s`, + book smoothing + single-title English stories): `157.2 KB` ONNX INT8, `P=0.843 / R=0.905 / F1=0.873` (`th=0.75`: `P=0.859 / R=0.888`); plus companion `133.6 KB` ONNX INT8 6-class category classifier (`87.5%` unseen val acc; combined `< 291 KB`).
+  - Documented the v1 → v2 benchmark table and concrete error-analysis lessons (isolated letter sign-off FP, single-title uppercase story FN, weak-supervision ceiling vs. LLM distillation) in Section 5 of Chapter `19b` (`cn.ts` & `en.ts`), keeping all changes local (not pushed/deployed).

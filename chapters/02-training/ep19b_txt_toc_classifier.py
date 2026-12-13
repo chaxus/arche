@@ -12,6 +12,7 @@ Optional: run the trained tiny model on any local TXT file:
 from __future__ import annotations
 
 import argparse
+import collections
 import json
 import re
 from dataclasses import dataclass
@@ -292,10 +293,25 @@ def segment_to_json(
     }
 
 
-def predict_book(model: nn.Module, text: str, window: int = 64, threshold: float = 0.5) -> tuple[list[LineSpan], list[int]]:
+def _line_style(s: str) -> str:
+    if HEADING_CUE_RE.match(s):
+        return "numbered"
+    letters = [c for c in s if c.isascii() and c.isalpha()]
+    if len(letters) >= 3 and all(c.isupper() for c in letters):
+        return "all_caps"
+    return "unnumbered"
+
+
+def predict_book(
+    model: nn.Module,
+    text: str,
+    window: int = 64,
+    threshold: float = 0.5,
+    book_smoothing: bool = True,
+) -> tuple[list[LineSpan], list[int]]:
     spans = split_line_spans(text)
     feats = extract_line_features(spans)
-    pred_indices: list[int] = []
+    raw_hits: list[tuple[int, float, str]] = []
     model.eval()
     with torch.no_grad():
         for start in range(0, len(spans), window):
@@ -303,9 +319,21 @@ def predict_book(model: nn.Module, text: str, window: int = 64, threshold: float
             probs = torch.softmax(model(chunk), dim=-1)[0, :, 1]
             for offset, p in enumerate(probs.tolist()):
                 idx = start + offset
-                if spans[idx].text.strip() and p >= threshold:
-                    pred_indices.append(idx)
-    return spans, pred_indices
+                txt = spans[idx].text.strip()
+                if txt and p >= threshold:
+                    raw_hits.append((idx, p, _line_style(txt)))
+
+    # Book-level style consistency smoothing: if >= 65% of high-confidence
+    # headings follow a numbered pattern, raise the bar for off-style outliers
+    # (such as an isolated letter sign-off inside a novel).
+    if book_smoothing and len(raw_hits) >= 5:
+        hi = [st for _, p, st in raw_hits if p >= 0.85]
+        if len(hi) >= 4:
+            top_style, top_cnt = collections.Counter(hi).most_common(1)[0]
+            if top_style == "numbered" and top_cnt / len(hi) >= 0.65:
+                return spans, [idx for idx, p, st in raw_hits if st == top_style or p >= 0.99]
+
+    return spans, [idx for idx, _, _ in raw_hits]
 
 
 def main() -> None:
