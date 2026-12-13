@@ -1476,14 +1476,16 @@ r-theme-switch {
 }
 
 .wt-code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.45;
+  font-family: var(--ran-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 12.5px;
+  line-height: 1.6;
   overflow: auto;
   max-height: min(70vh, 560px);
   margin: 0;
   padding: 10px 0;
-  background: var(--ran-color-bg-muted, #f5f5f5);
+  background: color-mix(in srgb, var(--arche-paper-deep) 78%, var(--arche-paper));
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--arche-ink) 22%, transparent) transparent;
 }
 
 .src-chrome .wt-code {
@@ -1492,9 +1494,52 @@ r-theme-switch {
 
 .wt-line {
   display: grid;
-  grid-template-columns: 2rem 1fr;
-  gap: 8px;
-  padding: 2px 12px;
+  grid-template-columns: 2.4rem max-content;
+  width: max-content;
+  min-width: 100%;
+  gap: 10px;
+  padding: 1px 18px 1px 10px;
+}
+
+.wt-line:hover {
+  background: color-mix(in srgb, var(--arche-ink) 4%, transparent);
+}
+
+.wt-line code {
+  white-space: pre;
+  font-family: inherit;
+}
+
+.wt-code span[style*='--shiki-light'] {
+  color: var(--shiki-light);
+}
+
+:root[data-ran-theme='dark'] .wt-code span[style*='--shiki-dark'],
+:root[theme='dark'] .wt-code span[style*='--shiki-dark'] {
+  color: var(--shiki-dark);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-ran-theme='light']):not([theme='light']) .wt-code span[style*='--shiki-dark'] {
+    color: var(--shiki-dark);
+  }
+}
+
+.wt-note-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.wt-note-btn:hover {
+  color: var(--arche-teal);
+  background: color-mix(in srgb, var(--arche-teal) 8%, transparent);
 }
 
 .wt-line.is-callout {

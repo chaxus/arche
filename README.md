@@ -21,25 +21,44 @@ In-course = runnable principles + a map into tip papers and engines. Full produc
 
 ## Why Llama 3.2 ~1B as the example
 
-**Frontier dense architecture, teachable scale.**
+**Frontier dense architecture, teachable scale, cleanest baseline.**
 
-Llama 3.2 is the small open sibling of Meta’s **Llama 3** line—the same brick set used at larger scales and echoed across today’s open dense stacks: **RMSNorm, RoPE, GQA, SwiGLU, byte BPE**. You are not learning a classroom toy net.
+Llama 3.2 is the small open sibling of Meta’s **Llama 3** line—the lowest common denominator of modern open dense LLMs: **Byte BPE, pre-RMSNorm, RoPE (with long-context scaling), GQA, SwiGLU, bias-free linears**. You are not learning a 2019 classroom toy net.
 
-- **Architecture** = current frontier-shaped dense trunk (what you will recognize in bigger Llama / Qwen-class models and serving code)  
-- **Scale ~1B** = finishable, downloadable, numbers still fit in your head  
-- **Official tokenizer + weights** = fair handwritten vs industry check  
-- **Dense first** = MoE / MLA come later as primers, not day-one complexity  
+- **Architecture** = current frontier-shaped dense trunk (what you will recognize across Llama / Qwen / Mistral-class models and vLLM / SGLang serving code)
+- **Scale ~1B (~2.5 GB weights, 16 layers, 2048 dim, 32 Q / 8 KV)** = fits on a laptop for real `from_pretrained` loading, generation, and layer-by-layer HF logits alignment—unlike 8B+ (~16 GB) or tiny scratch toys with no industry weights
+- **Official tokenizer + weights** = fair handwritten vs industry check (`ep10` / `ep11` / `ep21`)
+- **Dense first** = MoE / MLA come later in Part 4 as dedicated primers, not Day-1 complexity
 
-Not “best chatbot,” not “train 70B at home”—one recipe for from-zero writing and industry-shaped reading.
+### Why not another model as the Day-1 trunk?
 
-**DeepSeek (V2/V3 line)** is a different open headline: **MoE + MLA**, not another Llama dense. This course writes the dense trunk first; Part 4 maps MoE/MLA so you can read that stack.
+| Alternative | Why not as the Day-1 trunk | How `arche` handles it |
+| --- | --- | --- |
+| **GPT-2 / nanoGPT** | 2019 architecture (absolute PE, LayerNorm, MHA, GELU, biases) — misses modern GQA / RoPE / RMSNorm / SwiGLU | Replaced by Llama 3.2 as the modern dense baseline |
+| **7B / 8B / 70B** | Heavy downloads (~16 GB+ for 8B) and slow local CPU/laptop alignment runs | Same brick set at ~1B (~2.5 GB), numbers stay countable |
+| **DeepSeek V2/V3 / Mixtral** | Adds **MoE routing** + **MLA latent KV compression** on Day 1, obscuring the core decoder trunk | Covered explicitly in Part 4 ([`arche/moe.py`](arche/moe.py), [`arche/mla.py`](arche/mla.py)) after the dense trunk |
+| **Gemma 2 / 3** | Family-specific quirks (embedding × $\sqrt{d}$, logit soft-capping, 4 RMSNorms/layer, alternating sliding window) | Avoided in the trunk to keep the core recipe clean and general |
+| **Qwen 2.5 (0.5B / 1.5B)** | Nearly isomorphic to Llama 3, mainly adding QKV `bias=True`; Llama 3.2 is strictly bias-free and the de facto reference layout in HF / vLLM / llama.cpp | Once you write Llama 3.2, reading or adapting Qwen is trivial |
+
+Not “best chatbot,” not “train 70B at home”—one clean recipe for from-zero writing and industry-shaped reading.
 
 ## Quick start
+
+Recommended (modern standard via [`uv`](https://docs.astral.sh/uv/) + `pyproject.toml`):
 
 ```bash
 git clone https://github.com/chaxus/arche.git
 cd arche
-python -m venv .venv
+uv sync --extra dev
+uv run python chapters/00-start/ep00_check_setup.py
+```
+
+Or with Python's built-in `venv` + `pip`:
+
+```bash
+git clone https://github.com/chaxus/arche.git
+cd arche
+python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 ```

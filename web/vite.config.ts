@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
@@ -6,8 +7,30 @@ import { compileSite } from './src/ssg/compile';
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(rootDir, '..');
 
+function loadRepoPythonSources(): Record<string, string> {
+  const out: Record<string, string> = {};
+  const walk = (dir: string) => {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith('.py')) {
+        const rel = path.relative(repoRoot, full).replace(/\\/g, '/');
+        out[rel] = fs.readFileSync(full, 'utf8');
+      }
+    }
+  };
+  walk(path.join(repoRoot, 'arche'));
+  walk(path.join(repoRoot, 'chapters'));
+  return out;
+}
+
+const getCompiledSite = () => compileSite(loadRepoPythonSources());
+
 const VIRTUAL_COMPILED_ID = 'virtual:arche-compiled';
 const RESOLVED_VIRTUAL_COMPILED_ID = `\0${VIRTUAL_COMPILED_ID}`;
+const VIRTUAL_SOURCES_ID = 'virtual:arche-sources';
+const RESOLVED_VIRTUAL_SOURCES_ID = `\0${VIRTUAL_SOURCES_ID}`;
 
 const CONTENT_TYPES: Record<string, string> = {
   xml: 'application/xml',
@@ -16,18 +39,25 @@ const CONTENT_TYPES: Record<string, string> = {
   json: 'application/json',
 };
 
-/** Expose build-time Shiki + Temml compiled chapters to the browser with 0 bytes of markdown/math runtime JS. */
+/** Expose build-time Shiki + Temml compiled chapters and highlighted Python sources to the browser. */
 function compiledContentPlugin(): Plugin {
   return {
     name: 'arche:compiled-content',
     resolveId(id) {
       if (id === VIRTUAL_COMPILED_ID) return RESOLVED_VIRTUAL_COMPILED_ID;
+      if (id === VIRTUAL_SOURCES_ID) return RESOLVED_VIRTUAL_SOURCES_ID;
       return null;
     },
     async load(id) {
-      if (id !== RESOLVED_VIRTUAL_COMPILED_ID) return null;
-      const { compiled } = await compileSite();
-      return `export default ${JSON.stringify(compiled)};`;
+      if (id === RESOLVED_VIRTUAL_COMPILED_ID) {
+        const { compiled } = await getCompiledSite();
+        return `export default ${JSON.stringify(compiled)};`;
+      }
+      if (id === RESOLVED_VIRTUAL_SOURCES_ID) {
+        const { sources } = await getCompiledSite();
+        return `export default ${JSON.stringify(sources)};`;
+      }
+      return null;
     },
   };
 }
@@ -41,7 +71,7 @@ function archeSsgPlugin(): Plugin {
         const bare = (req.url ?? '').split('?')[0] ?? '';
         const rel = bare.replace(/^\//, '');
         if (rel) {
-          const { siteFiles } = await compileSite();
+          const { siteFiles } = await getCompiledSite();
           const content = siteFiles[rel];
           if (content !== undefined) {
             const ext = rel.split('.').pop() ?? 'txt';
@@ -63,7 +93,7 @@ function archeSsgPlugin(): Plugin {
       });
     },
     async generateBundle(_options, bundle) {
-      const { pages, siteFiles } = await compileSite();
+      const { pages, siteFiles } = await getCompiledSite();
 
       // Collect Vite's resolved hashed assets directly from the bundle (no HTML regex scraping).
       const assetTags: string[] = [];

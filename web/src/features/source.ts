@@ -12,6 +12,7 @@ import {
   createRoot,
   signal,
 } from 'ranui/builder';
+import highlightedSources from 'virtual:arche-sources';
 
 export type SourceCallout = { line: number; en: string; cn: string };
 
@@ -272,13 +273,16 @@ export function mountSource(
     createEffect(() => {
       const container = bodyRef.current;
       if (!container) return;
+      const path = activePath();
       const text = activeText();
       const showCallouts = activeTab() === 'library' ? callouts : [];
-      container.replaceChildren(...buildCodeView(text, showCallouts, localeId));
+      container.replaceChildren(
+        ...buildCodeView(text, highlightedSources[path] ?? null, showCallouts, localeId, setActiveCallout),
+      );
     });
   });
 
-  const setActiveCallout = (line: number | null) => {
+  function setActiveCallout(line: number | null) {
     const body = bodyRef.current;
     if (!body) return;
     body.querySelectorAll('.wt-line.is-callout').forEach((node) => {
@@ -296,9 +300,18 @@ export function mountSource(
     const fullyVisible =
       lineRect.top >= codeRect.top + 4 && lineRect.bottom <= codeRect.bottom - 4;
     if (!fullyVisible) {
-      target.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      // Scroll ONLY the inner .wt-code container — never call scrollIntoView(),
+      // which also scrolls ancestor containers (including window) and hijacks page reading.
+      const nextTop =
+        code.scrollTop +
+        (lineRect.top - codeRect.top) -
+        Math.max((code.clientHeight - lineRect.height) / 2, 0);
+      code.scrollTo({
+        top: Math.max(0, nextTop),
+        behavior: 'smooth',
+      });
     }
-  };
+  }
 
   return {
     calloutLines: callouts.map((c) => c.line),
@@ -307,7 +320,13 @@ export function mountSource(
   };
 }
 
-function buildCodeView(text: string, callouts: SourceCallout[], localeId: string): HTMLElement[] {
+function buildCodeView(
+  text: string,
+  highlighted: string[] | null,
+  callouts: SourceCallout[],
+  localeId: string,
+  onJump: (line: number) => void,
+): HTMLElement[] {
   const lines = text.replace(/\n$/, '').split('\n');
   const calloutSet = new Set(callouts.map((c) => c.line));
 
@@ -317,13 +336,13 @@ function buildCodeView(text: string, callouts: SourceCallout[], localeId: string
     .children(
       lines.map((line, idx) => {
         const n = idx + 1;
+        const htmlLine = highlighted?.[idx];
+        const codeNode =
+          htmlLine != null ? View('code').unsafeHtml(htmlLine || ' ') : View('code').text(line || ' ');
         return Div()
           .class(calloutSet.has(n) ? 'wt-line is-callout' : 'wt-line')
           .data('line', String(n))
-          .children(
-            Span().class('wt-n').text(String(n)),
-            View('code').text(line || ' '),
-          );
+          .children(Span().class('wt-n').text(String(n)), codeNode);
       }),
     )
     .build();
@@ -334,10 +353,15 @@ function buildCodeView(text: string, callouts: SourceCallout[], localeId: string
     .class('wt-notes')
     .children(
       callouts.map((c) =>
-        Li().children(
-          View('strong').text(`L${c.line}`),
-          ` — ${localeId === 'cn' ? c.cn : c.en}`,
-        ),
+        Li()
+          .class('wt-note-item')
+          .children(
+            ButtonBuilder()
+              .attr('type', 'button')
+              .class('wt-note-btn')
+              .children(View('strong').text(`L${c.line}`), ` — ${localeId === 'cn' ? c.cn : c.en}`)
+              .on('click', () => onJump(c.line)),
+          ),
       ),
     )
     .build();
