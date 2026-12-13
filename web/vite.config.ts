@@ -27,10 +27,19 @@ function loadRepoPythonSources(): Record<string, string> {
 
 const getCompiledSite = () => compileSite(loadRepoPythonSources());
 
-const VIRTUAL_COMPILED_ID = 'virtual:arche-compiled';
-const RESOLVED_VIRTUAL_COMPILED_ID = `\0${VIRTUAL_COMPILED_ID}`;
+const VIRTUAL_COMPILED_EN = 'virtual:arche-compiled-en';
+const VIRTUAL_COMPILED_CN = 'virtual:arche-compiled-cn';
+const VIRTUAL_MANIFEST_EN = 'virtual:arche-manifest-en';
+const VIRTUAL_MANIFEST_CN = 'virtual:arche-manifest-cn';
 const VIRTUAL_SOURCES_ID = 'virtual:arche-sources';
-const RESOLVED_VIRTUAL_SOURCES_ID = `\0${VIRTUAL_SOURCES_ID}`;
+
+const VIRTUAL_IDS = new Set([
+  VIRTUAL_COMPILED_EN,
+  VIRTUAL_COMPILED_CN,
+  VIRTUAL_MANIFEST_EN,
+  VIRTUAL_MANIFEST_CN,
+  VIRTUAL_SOURCES_ID,
+]);
 
 const CONTENT_TYPES: Record<string, string> = {
   xml: 'application/xml',
@@ -39,21 +48,31 @@ const CONTENT_TYPES: Record<string, string> = {
   json: 'application/json',
 };
 
-/** Expose build-time Shiki + Temml compiled chapters and highlighted Python sources to the browser. */
+/** Expose build-time Shiki + Temml compiled chapters (split by locale) and highlighted Python sources. */
 function compiledContentPlugin(): Plugin {
   return {
     name: 'arche:compiled-content',
     resolveId(id) {
-      if (id === VIRTUAL_COMPILED_ID) return RESOLVED_VIRTUAL_COMPILED_ID;
-      if (id === VIRTUAL_SOURCES_ID) return RESOLVED_VIRTUAL_SOURCES_ID;
+      if (VIRTUAL_IDS.has(id)) return `\0${id}`;
       return null;
     },
     async load(id) {
-      if (id === RESOLVED_VIRTUAL_COMPILED_ID) {
+      if (id === `\0${VIRTUAL_COMPILED_EN}`) {
         const { compiled } = await getCompiledSite();
-        return `export default ${JSON.stringify(compiled)};`;
+        return `export default ${JSON.stringify(compiled.root)};`;
       }
-      if (id === RESOLVED_VIRTUAL_SOURCES_ID) {
+      if (id === `\0${VIRTUAL_COMPILED_CN}`) {
+        const { compiled } = await getCompiledSite();
+        return `export default ${JSON.stringify(compiled.cn)};`;
+      }
+      if (id === `\0${VIRTUAL_MANIFEST_EN}` || id === `\0${VIRTUAL_MANIFEST_CN}`) {
+        const { CHAPTERS_EN } = await import('./src/content/en');
+        const { CHAPTERS_CN } = await import('./src/content/cn');
+        const list = id === `\0${VIRTUAL_MANIFEST_CN}` ? CHAPTERS_CN : CHAPTERS_EN;
+        const slim = list.map(({ markdown: _md, ...meta }) => meta);
+        return `export default ${JSON.stringify(slim)};`;
+      }
+      if (id === `\0${VIRTUAL_SOURCES_ID}`) {
         const { sources } = await getCompiledSite();
         return `export default ${JSON.stringify(sources)};`;
       }
@@ -141,6 +160,16 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     target: 'es2022',
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/ranui') || id.includes('node_modules/@alixex/ranview') || id.includes('node_modules/ranuts')) {
+            return 'vendor-ran';
+          }
+          return undefined;
+        },
+      },
+    },
   },
   server: {
     port: 5173,

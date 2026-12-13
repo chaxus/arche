@@ -1,6 +1,6 @@
 /** In-browser teaching playgrounds (not full PyTorch / Llama weights). */
 
-import { Div, InputBuilder, Label, Span, View, createRef } from 'ranui/builder';
+import { ButtonBuilder, Div, InputBuilder, Label, Span, View, createRef } from 'ranui/builder';
 import { t } from '../locale';
 
 export type PlaygroundLocale = 'en' | 'cn';
@@ -559,6 +559,223 @@ export function mountPretrainPlayground(host: HTMLElement, _locale: PlaygroundLo
           Div().id('pg-spark').ref(sparkRef),
         ),
       View('pre').class('demo-out').id('pg-train-out').aria('live', 'polite').ref(outRef),
+    )
+    .build();
+
+  host.replaceChildren(card);
+  run();
+}
+
+// ---------------------------------------------------------------------------
+// 4) Chapter 19b — Live TXT Heading Segmentation Playground
+// ---------------------------------------------------------------------------
+
+const TXT_TOC_PRESETS = {
+  cn: [
+    {
+      label: '无编号 + 诗歌/对话',
+      text: `出发前\n\n行李箱早早立在门厅里，清单上的每一项都被红笔划掉。窗外的天色刚刚泛白，整条街道还处在半睡半醒的安静之中。\n“带伞了吗？”\n“带了。”\n\n海边小镇\n\n长途汽车绕过最后一道山弯，深蓝色的海面突然铺满整面挡风玻璃。\n白日依山尽\n黄河入海流\n欲穷千里目\n更上一层楼\n小店墙上挂着一幅泛黄的书法，老板娘正端着两碗热腾腾的阳春面走过来。\n\nTHE RETURN\n\nWeeks later, the train pulled back into the same quiet station where the journey had first begun.`,
+    },
+    {
+      label: '武侠 + 信件落款',
+      text: `第一回 古道腾驹惊白发 危峦击剑识青翎\n\n清乾隆十八年六月，陕西扶风延绥镇总兵官衙门里收到一封急信，拆开只见末尾落款写着：\n\n愚陆高止白\n\n第二回 金风野店书生笛 铁胆荒庄侠士心\n\n秋风渐起，野店外马蹄声急，一名青衫书生横笛而立。\n\n第三回 避祸英雄悲失路 寻仇好汉误交兵\n\n夜色如墨，山道上传来一阵急促的脚步声。`,
+    },
+    {
+      label: '英文短篇',
+      text: `\n\nTHE STAR\n\nIt was on the first day of the New Year that the announcement was made, almost simultaneously from three observatories.\n"Are you sure?"\n"Completely."\n\nA NEW DAWN\n\nBy the end of the month, crowds gathered on every rooftop to watch the sky turn copper before sunrise.`,
+    },
+  ],
+  en: [
+    {
+      label: 'Rule-less + Poem',
+      text: `PROLOGUE\n\nThe suitcase stood by the door since dawn, every item crossed off in red ink.\n"Did you pack an umbrella?"\n"Yes."\n\nTHE COASTAL TOWN\n\nAs the coach rounded the final bend, a sheet of deep blue ocean filled the windshield.\nRoses are red\nViolets are blue\nThe harbor is quiet\nThe tide is due\nA faded calligraphy scroll hung behind the counter.\n\nTHE RETURN\n\nWeeks later, the train pulled back into the same quiet station.`,
+    },
+    {
+      label: 'Numbered + Sign-off',
+      text: `Chapter 1 The Northern Road\n\nIn the autumn of that year, an urgent letter arrived at the garrison signed simply:\n\nYours faithfully, J. Reed\n\nChapter 2 The Iron Inn\n\nWind swept across the courtyard as two riders dismounted.\n\nChapter 3 Midnight Crossing\n\nRain hammered against the wooden bridge until dawn.`,
+    },
+    {
+      label: 'Uppercase Short Story',
+      text: `\n\nTHE STAR\n\nIt was on the first day of the New Year that the announcement was made, almost simultaneously from three observatories.\n"Are you sure?"\n"Completely."\n\nA NEW DAWN\n\nBy the end of the month, crowds gathered on every rooftop to watch the sky turn copper.`,
+    },
+  ],
+} as const;
+
+const BODY_PUNCT_RE = /[。！？；，、”’"'.,;:!?…—)]$/;
+const NUM_HEADING_RE =
+  /^(第[零一二三四五六七八九十百千万两\d]+[章节回卷部集篇]|卷[零一二三四五六七八九十\d上下中]|序[一二三\d]*$|chapter\s+[\divxlc]+\b|part\s+[\divxlc]+\b|prologue$|epilogue$)/i;
+
+function segmentTxtLive(text: string, smoothing: boolean) {
+  const lines = text.split('\n');
+  const spans: { idx: number; text: string; start: number; end: number }[] = [];
+  let pos = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines[i]!;
+    const hasNl = i < lines.length - 1;
+    const end = pos + raw.length + (hasNl ? 1 : 0);
+    spans.push({ idx: i, text: raw.replace(/\r$/, ''), start: pos, end });
+    pos = end;
+  }
+
+  const lens = spans.map((s) => s.text.trim().length);
+  const scored: { idx: number; score: number; style: 'numbered' | 'caps' | 'unnumbered' }[] = [];
+
+  for (let i = 0; i < spans.length; i += 1) {
+    const s = spans[i]!.text.trim();
+    const L = s.length;
+    if (L === 0 || L > 45) continue;
+    if (BODY_PUNCT_RE.test(s) || /^[“"「『']/.test(s)) continue;
+
+    const prevBlank = i === 0 || lens[i - 1] === 0;
+    const nextBlank = i === spans.length - 1 || lens[i + 1] === 0;
+    // Detect consecutive short non-empty lines (e.g. a 4-line poem)
+    let shortRun = 1;
+    for (let k = i - 1; k >= 0 && lens[k]! > 0 && lens[k]! <= 16; k -= 1) shortRun += 1;
+    for (let k = i + 1; k < spans.length && lens[k]! > 0 && lens[k]! <= 16; k += 1) shortRun += 1;
+    if (shortRun >= 3 && !NUM_HEADING_RE.test(s)) continue;
+
+    const isNum = NUM_HEADING_RE.test(s);
+    const asciiLetters = s.replace(/[^A-Za-z]/g, '');
+    const isCaps = asciiLetters.length >= 3 && asciiLetters === asciiLetters.toUpperCase();
+
+    let score = 0.35;
+    if (isNum) score += 0.55;
+    if (isCaps) score += 0.4;
+    if (prevBlank) score += 0.2;
+    if (nextBlank) score += 0.2;
+    if (L <= 20) score += 0.1;
+
+    if (score >= 0.7) {
+      scored.push({
+        idx: i,
+        score: Math.min(0.99, score),
+        style: isNum ? 'numbered' : isCaps ? 'caps' : 'unnumbered',
+      });
+    }
+  }
+
+  let kept = scored;
+  if (smoothing && scored.length >= 3) {
+    const numCount = scored.filter((h) => h.style === 'numbered').length;
+    if (numCount >= 2 && numCount / scored.length >= 0.6) {
+      kept = scored.filter((h) => h.style === 'numbered');
+    }
+  }
+
+  const articles: {
+    index: number;
+    title: string;
+    startIndex: number;
+    contentStart: number;
+    endIndex: number;
+    charCount: number;
+  }[] = [];
+
+  if (kept.length > 0 && spans[kept[0]!.idx]!.start > 0 && text.slice(0, spans[kept[0]!.idx]!.start).trim()) {
+    const end0 = spans[kept[0]!.idx]!.start;
+    articles.push({
+      index: 0,
+      title: 'Preamble',
+      startIndex: 0,
+      contentStart: 0,
+      endIndex: end0,
+      charCount: end0,
+    });
+  }
+
+  for (let k = 0; k < kept.length; k += 1) {
+    const sp = spans[kept[k]!.idx]!;
+    const endIndex = k + 1 < kept.length ? spans[kept[k + 1]!.idx]!.start : text.length;
+    articles.push({
+      index: articles.length,
+      title: sp.text.trim(),
+      startIndex: sp.start,
+      contentStart: sp.end,
+      endIndex,
+      charCount: Math.max(0, endIndex - sp.end),
+    });
+  }
+
+  return {
+    totalChars: text.length,
+    articleCount: articles.length,
+    bookSmoothing: smoothing,
+    articles,
+  };
+}
+
+export function mountTxtTocPlayground(host: HTMLElement, locale: PlaygroundLocale): void {
+  host.hidden = false;
+  const isCn = locale === 'cn';
+  const presets = TXT_TOC_PRESETS[locale];
+  const taRef = createRef<HTMLTextAreaElement>();
+  const smoothRef = createRef<HTMLInputElement>();
+  const outRef = createRef<HTMLPreElement>();
+
+  const run = () => {
+    const text = taRef.current?.value ?? '';
+    const smooth = Boolean(smoothRef.current?.checked);
+    const res = segmentTxtLive(text, smooth);
+    if (outRef.current) {
+      outRef.current.textContent = JSON.stringify(res, null, 2);
+    }
+  };
+
+  const card = View('r-card')
+    .attrs({
+      heading: isCn ? '实时 TXT 切分实验台' : 'Live TXT Segmentation Playground',
+      description: 'txt-toc',
+    })
+    .children(
+      View('p')
+        .class('demo-hint')
+        .text(
+          isCn
+            ? '粘贴任意杂乱 TXT 或切换示例，观察诗歌/短对话过滤、整书风格平滑与精确 startIndex/endIndex JSON 输出。'
+            : 'Paste any messy TXT or pick a preset to inspect poem/dialogue filtering, book-level smoothing, and contiguous startIndex/endIndex JSON.',
+        ),
+      Div()
+        .class('pg-presets')
+        .children(
+          presets.map((p) =>
+            ButtonBuilder()
+              .attr('type', 'button')
+              .class('pg-chip')
+              .text(p.label)
+              .on('click', () => {
+                if (taRef.current) taRef.current.value = p.text;
+                run();
+              }),
+          ),
+        ),
+      View('textarea')
+        .class('pg-input')
+        .attrs({
+          rows: '7',
+          spellcheck: 'false',
+          style: 'width:100%;font-family:ui-monospace,monospace;font-size:12.5px;line-height:1.45;resize:vertical',
+        })
+        .ref(taRef)
+        .text(presets[0]!.text)
+        .on('input', run),
+      Div()
+        .class('pg-controls')
+        .children(
+          Label()
+            .class('pg-label')
+            .attrs({ style: 'display:inline-flex;align-items:center;gap:6px;cursor:pointer' })
+            .children(
+              InputBuilder()
+                .attrs({ type: 'checkbox', checked: '' })
+                .ref(smoothRef)
+                .on('change', run),
+              Span().text(isCn ? '开启整书风格一致性平滑（试切「武侠 + 信件落款」对比）' : 'Book-level style smoothing (try "Numbered + Sign-off")'),
+            ),
+        ),
+      View('pre')
+        .class('demo-out')
+        .attrs({ style: 'max-height:260px;overflow:auto' })
+        .ref(outRef),
     )
     .build();
 

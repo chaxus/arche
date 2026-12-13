@@ -308,6 +308,19 @@ ids = tok.encode("The cat sat on the mat.")
 print(ids, "->", tok.decode(ids))
 \`\`\`
 
+### Quick self-check
+
+1. On corpus \`"ababa"\`, which adjacent pair occurs most in Merge 1, and what length does the sequence shrink to?
+2. For Llama 3.2 1B (\`V = 128,256\`, \`D = 2,048\`), how many parameters live in the embedding table alone?
+
+<details>
+<summary>Show answers</summary>
+
+1. \`(a, b)\` and \`(b, a)\` tie at 2×; merging \`X = "ab"\` shrinks length from 5 to 3 (\`X X a\`).
+2. \`128,256 × 2,048 ≈ 263M\` params (21.3% of the 1.24B model).
+
+</details>
+
 ## Run
 
 Run the zero-network teaching BPE first:
@@ -503,6 +516,19 @@ loss = next_token_loss(logits, ids)
 loss.backward()
 opt.step()
 \`\`\`
+
+### Quick self-check
+
+1. With vocab size \`V = 1,000\`, what should step-0 cross-entropy loss look like on a randomly initialized model?
+2. How many next-token predictions are scored in one forward pass of a 6-token sequence?
+
+<details>
+<summary>Show answers</summary>
+
+1. Roughly \`ln(1000) ≈ 6.91\`.
+2. \`5\` positions (steps \`0..4\` predict tokens \`1..5\`).
+
+</details>
 
 ## Run
 
@@ -764,6 +790,19 @@ For \`x = [3.0, 4.0]\` (\`ε = 1e-5\`, \`γ = [1, 1]\`):
 
 RMSNorm drops mean-centering (\`x - μ\`) and bias \`β\`, saving ~10–15% kernel time with virtually identical accuracy. Llama applies it **Pre-Norm** (before attention and FFN) and upcasts to FP32 inside the variance reduction.
 
+### Quick self-check
+
+1. What does RMSNorm output for \`x = [1.0, 1.0]\` (ignoring tiny \`ε\`, \`γ = [1, 1]\`)?
+2. Why must RMSNorm reduce over \`dim=-1\` rather than \`dim=1\` (sequence axis)?
+
+<details>
+<summary>Show answers</summary>
+
+1. \`RMS = √((1 + 1)/2) = 1.0\`, so output stays \`[1.0, 1.0]\`.
+2. Reducing over the sequence axis leaks future tokens backward, breaking causality.
+
+</details>
+
 ## Run
 
 \`\`\`bash
@@ -885,6 +924,19 @@ python chapters/01-inference/ep05_rope.py
 ### 2. GQA in one line
 
 Expand the 8 KV heads to 32 via \`repeat_interleave(4, dim=1)\` during attention, while caching only the 8 KV heads during serving—cutting KV memory by 75%.
+
+### Quick self-check
+
+1. With \`32\` Q heads and \`8\` KV heads in Llama 3.2 1B, how many Q heads share one KV head and how much KV memory is saved?
+2. What goes wrong if a causal mask fills future positions with \`0\` instead of \`-inf\`?
+
+<details>
+<summary>Show answers</summary>
+
+1. \`4\` Q heads per KV head; KV cache shrinks \`4×\` (75% savings).
+2. \`e^0 = 1 > 0\`, so future tokens receive positive Softmax weight and leak answers.
+
+</details>
 
 ## Run
 
@@ -1322,6 +1374,19 @@ Without caching, generating token 1,000 recomputes \`K\` and \`V\` for the first
 
 \`2 (K,V) × 16 layers × 8 kv_heads × 64 head_dim × 2 bytes (BF16) = 32 KB/token\` (\`128 MB\` for 4K context—4× smaller thanks to GQA).
 
+### Quick self-check
+
+1. At \`32 KB/token\`, how much VRAM does an \`8,192\`-token KV cache take in Llama 3.2 1B?
+2. When decoding the 100th token, should \`start_pos\` for RoPE be \`0\` or \`99\`?
+
+<details>
+<summary>Show answers</summary>
+
+1. \`8,192 × 32 KB = 256 MB\`.
+2. \`99\` (current cached length), otherwise positional rotation is misaligned.
+
+</details>
+
 ## Run
 
 \`\`\`bash
@@ -1675,6 +1740,7 @@ python chapters/02-training/ep19_sft_dpo.py
     script: 'chapters/02-training/ep19b_txt_toc_classifier.py',
     partId: 'train',
     estimatedMinutes: 30,
+    demo: 'txt-toc',
     markdown: `## Idea
 
 After pretraining and SFT, learners naturally ask two questions: **beyond text completion and chat, what real engineering problems actually justify training a model?** And **how do tokenization, embeddings, pretraining, and Transformer blocks actually connect inside a small specialist model?**
@@ -1813,6 +1879,19 @@ logits = sess.run(None, {"layout": layout_np, "char_ids": char_ids_np})[0]
 \`\`\`
 
 The companion script \`ep19b_txt_toc_classifier.py\` (~300 lines, \`29,314\` params) implements the entire chain: **char n-gram tokenizer → \`nn.Embedding\` lookup → layout concat → local Conv1d + Bidirectional Transformer → class-weighted training → book smoothing → JSON**.
+
+### Quick self-check
+
+1. Why use a 161 KB bidirectional Encoder instead of a 1B autoregressive Decoder to segment tens of thousands of TXT books?
+2. Why is splitting one book's first 80% of lines into train and last 20% into val a serious bug?
+
+<details>
+<summary>Show answers</summary>
+
+1. An Encoder scores 64 lines in one pass (50–100× faster, >1000× smaller) while deterministic code tracks exact offsets without hallucinating indices.
+2. Data leakage: the model memorizes that book's formatting and drops sharply on unseen books. Always split by book.
+
+</details>
 
 ## Run
 

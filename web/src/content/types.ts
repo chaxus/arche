@@ -7,16 +7,16 @@ export type ChapterDemo =
   | 'kv'
   | 'tokenizer'
   | 'embedding'
-  | 'pretrain';
+  | 'pretrain'
+  | 'txt-toc';
 
 export type PartId = 'start' | 'trunk' | 'infer' | 'train' | 'frontier';
 
-export type Chapter = {
+export type ChapterMeta = {
   id: string;
   ep: string;
   title: string;
   summary: string;
-  markdown: string;
   /** Companion chapter script path relative to repo root; empty for site-only lessons. */
   script: string;
   partId: PartId;
@@ -25,11 +25,15 @@ export type Chapter = {
   demo?: ChapterDemo;
 };
 
+export type Chapter = ChapterMeta & {
+  markdown: string;
+};
+
 /** Reading order: tables + next-token train + dense trunk → align → serve → frontier. */
 export const PART_ORDER: PartId[] = ['start', 'trunk', 'train', 'infer', 'frontier'];
 
 /** Stable sort: PART_ORDER first, then original list order within a part. */
-export function chaptersInPartOrder(chapters: Chapter[]): Chapter[] {
+export function chaptersInPartOrder<T extends { partId: PartId }>(chapters: T[]): T[] {
   return chapters
     .map((chapter, index) => ({ chapter, index }))
     .sort((a, b) => {

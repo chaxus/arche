@@ -12,7 +12,23 @@ import {
   createRoot,
   signal,
 } from 'ranui/builder';
-import highlightedSources from 'virtual:arche-sources';
+
+let highlightedCache: Record<string, string[]> | null = null;
+const [highlightedSignal, setHighlightedSignal] = signal<Record<string, string[]> | null>(null);
+let loadingSources = false;
+
+function ensureHighlightedSources(): void {
+  if (highlightedCache || loadingSources) return;
+  loadingSources = true;
+  void import('virtual:arche-sources')
+    .then((mod) => {
+      highlightedCache = mod.default;
+      setHighlightedSignal(mod.default);
+    })
+    .catch(() => {
+      loadingSources = false;
+    });
+}
 
 export type SourceCallout = { line: number; en: string; cn: string };
 
@@ -270,14 +286,17 @@ export function mountSource(
 
     host.replaceChildren(card);
 
+    ensureHighlightedSources();
+
     createEffect(() => {
       const container = bodyRef.current;
       if (!container) return;
       const path = activePath();
       const text = activeText();
       const showCallouts = activeTab() === 'library' ? callouts : [];
+      const hl = highlightedSignal()?.[path] ?? null;
       container.replaceChildren(
-        ...buildCodeView(text, highlightedSources[path] ?? null, showCallouts, localeId, setActiveCallout),
+        ...buildCodeView(text, hl, showCallouts, localeId, setActiveCallout),
       );
     });
   });

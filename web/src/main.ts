@@ -6,7 +6,6 @@ import 'ranui/modal';
 import 'ranui/progress';
 import 'ranui/select';
 import 'ranui/theme-switch';
-import compiled from 'virtual:arche-compiled';
 import {
   ButtonBuilder,
   Div,
@@ -24,12 +23,13 @@ import {
   signal,
 } from 'ranui/builder';
 import { clamp, createStore, throttle, watchMediaQuery } from 'ranuts/utils';
-import { chaptersFor, type Chapter } from './content';
-import { chaptersInPartOrder, type PartId } from './content/types';
+import { chaptersInPartOrder, type ChapterMeta, type PartId } from './content/types';
+type Chapter = ChapterMeta;
 import {
   mountEmbeddingPlayground,
   mountPretrainPlayground,
   mountTokenizerPlayground,
+  mountTxtTocPlayground,
 } from './features/playgrounds';
 import { mountVisualizer, type VisualizerKind } from './features/visualizers';
 import { mountSource, type MountedSource } from './features/source';
@@ -70,13 +70,22 @@ if (!rootEl) {
 }
 const app = rootEl;
 
+const localeOnly = routeFromPathname(location.pathname, new Set());
+const locale = localeOnly.locale;
+initI18n(locale);
+
+const [manifestMod, compiledMod] = await Promise.all(
+  locale.id === 'cn'
+    ? [import('virtual:arche-manifest-cn'), import('virtual:arche-compiled-cn')]
+    : [import('virtual:arche-manifest-en'), import('virtual:arche-compiled-en')],
+);
+const compiledLocale = compiledMod.default;
+const chapters: ChapterMeta[] = chaptersInPartOrder(manifestMod.default);
+
 function resolveBoot(): { locale: LocaleDef; chapterId: string } {
   const params = new URLSearchParams(location.search);
   const legacy = params.get('c');
-  const localeOnly = routeFromPathname(location.pathname, new Set());
-  const ids = new Set(
-    chaptersInPartOrder(chaptersFor(localeOnly.locale)).map((chapter) => chapter.id),
-  );
+  const ids = new Set(chapters.map((chapter) => chapter.id));
   const route = routeFromPathname(location.pathname, ids);
 
   if (legacy && legacy !== HOME_ID && ids.has(legacy)) {
@@ -90,9 +99,6 @@ function resolveBoot(): { locale: LocaleDef; chapterId: string } {
 }
 
 const boot = resolveBoot();
-const locale = boot.locale;
-initI18n(locale);
-const chapters = chaptersInPartOrder(chaptersFor(locale));
 
 function chapterUrl(id: string, target: LocaleDef = locale): string {
   return pagePath(id, target);
@@ -274,6 +280,10 @@ function mountDemo(chapter: Chapter, host: HTMLElement): void {
   }
   if (chapter.demo === 'pretrain') {
     mountPretrainPlayground(host, loc);
+    return;
+  }
+  if (chapter.demo === 'txt-toc') {
+    mountTxtTocPlayground(host, loc);
     return;
   }
   const vizKinds: VisualizerKind[] = ['rope', 'gqa', 'kv'];
@@ -775,7 +785,7 @@ createRoot(() => {
     if (!article) return;
 
     const { prev, next } = neighborIds(chapter.id);
-    const compiledCh = compiled[locale.id]?.[chapter.id] ?? {
+    const compiledCh = compiledLocale[chapter.id] ?? {
       bodyHtml: '',
       fixHtml: '',
       toc: [],
