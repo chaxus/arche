@@ -340,118 +340,76 @@ Optional mirror: \`export HF_ENDPOINT=https://hf-mirror.com\`
     id: 'embedding',
     ep: '03',
     title: 'Embedding',
-    summary: 'Id → lookup a float row; why the net needs floats, not dictionary glosses.',
+    summary: 'Why raw token IDs cannot enter a linear layer, a tiny table-lookup walkthrough, tied weights, and VRAM math.',
     script: 'chapters/01-inference/ep03_embedding.py',
     partId: 'trunk',
-    estimatedMinutes: 12,
+    estimatedMinutes: 15,
     demo: 'embedding',
     markdown: `## Idea
 
-The **embedding** is a \`V×D\` table: each token id **looks up** one row of \`D\` floats (\`gather\` / \`nn.Embedding\`). Neural nets only add and multiply tensors; ids are labels with no geometry. Without float rows, attention and FFN have nothing to eat—and **pretrain writes those rows**.
+In the previous chapter, the tokenizer turned text into integer IDs (\`"cat" → 37046\`, \`"dog" → 54026\`). The **embedding layer** does something surprisingly simple: it holds a large float lookup table and fetches row \`id\` for each integer, turning meaningless IDs into geometric **word vectors**.
 
-After you freeze the tokenizer, set \`V\` and \`D\` (and tying), random-init the table, and let next-token training rewrite the rows you actually see. Or load official floats together with the paired tokenizer.
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 132" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="Embedding table lookup from token IDs to dense vectors">
+  <defs>
+    <marker id="emb-arr-en" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1l8 4-8 4z" fill="var(--ran-color-text-secondary, #555)" />
+    </marker>
+  </defs>
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="10" y="20" width="146" height="76" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="83" y="48" font-weight="600">Token IDs (B, T)</text>
+    <text x="83" y="72" font-size="11" fill="var(--ran-color-text-secondary, #666)">[2, 0, 4]</text>
+    <path d="M156 58h28" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#emb-arr-en)" />
+    <rect x="188" y="14" width="236" height="88" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="306" y="42" font-weight="600">Embedding Table W (V × D)</text>
+    <text x="306" y="64" font-size="11" fill="var(--ran-color-text-secondary, #666)">row 0: [ 0.1, -0.4,  0.8]</text>
+    <text x="306" y="82" font-size="11" fill="var(--ran-color-text-secondary, #666)">row 2: [ 0.7,  0.2, -0.1] ...</text>
+    <path d="M424 58h28" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#emb-arr-en)" />
+    <rect x="456" y="20" width="272" height="76" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="592" y="48" font-weight="600">Output Tensor (B, T, D)</text>
+    <text x="592" y="72" font-size="11" fill="var(--ran-color-text-secondary, #666)">[[0.7,0.2,-0.1], [0.1,-0.4,0.8], ...]</text>
+    <text x="370" y="120" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">nn.Embedding is literally array indexing W[ids]—no matrix multiply, just row lookup</text>
+  </g>
+</svg>
+</figure>
 
-### How an id becomes floats
+### 1. Why not feed integer IDs straight into a neural net?
 
-Think **locker wall**, not a dictionary gloss:
+If you pass \`"dog = 100"\`, \`"table = 150"\`, \`"cat = 200"\` as raw numbers into a linear layer, the math implies \`"cat"\` is twice \`"dog"\` and \`"table"\` sits halfway between them. Token IDs are **house numbers**, not quantities.
 
-1. Tokenizer says: this text became ids \`7, 3, 7\`
-2. There are \`V\` lockers (vocab size); each holds exactly **\`D\` floats** (\`D=2048\` in Llama 3.2 1B)
-3. **Id → floats = open that locker and copy the row out** (\`gather\` / \`nn.Embedding\`)  
-   - id \`7\` → row 7’s \`D\` numbers  
-   - id \`3\` → row 3  
-   - the same id **always** hits the same row (random at init; training rewrites the numbers)
+Looking up each ID in an embedding table turns every token into a point in high-dimensional space (\`2,048\` floats in Llama 3.2 1B). During pretraining, **related words naturally cluster together**, letting downstream dot products measure true semantic similarity.
 
-Tiny fake example (\`D=3\`):
+### 2. Hand-worked tiny lookup
 
-| id | embedding row |
+Suppose \`V = 5\` tokens and \`D = 3\` dimensions:
+
+| Row (Token ID) | Vector (3 floats) |
 | --- | --- |
-| 3 | \`0.2, -0.1, 0.5\` |
-| 7 | \`-0.3, 0.8, 0.1\` |
+| \`0\` (\`"sky"\`) | \`[ 0.1, -0.4,  0.8]\` |
+| \`1\` (\`"blue"\`) | \`[-0.2,  0.5,  0.3]\` |
+| \`2\` (\`"the"\`) | \`[ 0.7,  0.2, -0.1]\` |
+| \`3\` (\`"is"\`) | \`[ 0.0,  0.9, -0.5]\` |
+| \`4\` (\`"clear"\`) | \`[ 0.6,  0.6,  0.2]\` |
 
-Ids \`[7, 3, 7]\` → three rows: row 7, then row 3, then row 7 again. **No formula turns 7 into floats**—it is a lookup.
+For \`ids = [2, 0, 4]\`, lookup simply stacks rows 2, 0, and 4: \`(3,) → (3, 3)\`. In a batched LLM pass, \`(B, T)\` integer IDs become a 3D float tensor **\`(B, T, D)\`**. In Llama 3.2 1B, \`128,256 × 2,048 ≈ 262M\` parameters live in this single table!
 
-**Why floats at all?** Attention and FFN only eat float tensors. Training nudges rows so co-occurring tokens get useful starting faces; renumbering the tokenizer breaks everything unless row index stays locked to tokenizer id.
+### 3. Where the numbers come from & weight tying
 
-One line: **tokenizer numbers tokens; embedding gives each number a trainable vector the rest of the net can compute on.** Bad table ⇒ later layers train on noise; wrong pairing with the tokenizer ⇒ the pipeline is junk.
+1. **Random start**: initialized from a small Gaussian (\`std ≈ 0.02\`), carrying zero meaning at step 0.
+2. **Rewritten by pretraining**: backprop updates only the rows touched in each batch; after trillions of tokens, rich geometry emerges.
+3. **Tied embeddings**: the final \`lm_head\` maps \`D → V\` (the exact same \`V × D\` shape). Compact models like Llama 3.2 1B share one physical matrix for both input lookup and output scoring—saving \`262M\` params (~500 MB in FP16!).
 
-At first rows are **random** (almost no meaning). Next-token training backprops through wrong guesses and **rewrites rows that showed up**—frequent tokens move most. Results land in the checkpoint; inference loads and gathers. This course can also load Llama’s already-trained rows.
+### 4. Locked to the tokenizer
 
-The playground on this page is exactly “gather by id.”
+| Change | Impact on embeddings |
+| --- | --- |
+| **Append 5 special tokens at tail** | Grow \`W\` by 5 new rows, keep old rows intact, continue fine-tuning |
+| **Swap tokenizer / re-index IDs** | Every row index mismatches—**discard table and retrain** |
 
-\`\`\`mermaid
-flowchart LR
-  ids[tokenizer ids] --> gather[lookup rows]
-  gather --> floats[T×D floats]
-  floats --> blocks[later layers eat floats only]
-\`\`\`
+### 5. In this course
 
-### Building the table from zero
-
-**Not** hand-filled glosses, **not** another BPE. BPE assigns ids; embedding stores the float rows—mostly **written by pretrain**.
-
-| Step | What you do | Note |
-| --- | --- | --- |
-| **1. Lock V** | \`V = tokenizer size\` (incl. specials) | same factory as previous chapter |
-| **2. Choose D** | e.g. **2048** for Llama 3.2 1B | architecture hyperparameter |
-| **3. Build module** | \`nn.Embedding(V, D)\` | random init |
-| **4. Tie or not** | small models often tie embed ↔ lm_head | larger sometimes untie |
-| **5. Pretrain** | next-token CE; grads update **seen rows** | grows with the whole net |
-| **6. Save** | \`embed_tokens.weight\` in checkpoint | infer = load + gather |
-| **7. Changes** | new specials → **grow rows + train**; new tokenizer → **rebuild** | costs differ by orders of magnitude |
-
-Init is an empty locker wall; **training writes the numbers**. This lesson’s toy table shows gather + one update; real tables come from official weights or your pretrain.
-
-### What counts as a good table
-
-**Check yourself**
-
-- **Shape:** \`(V, D)\` matches config and tokenizer; \`T\` ids → \`T\` rows.  
-- **Pairing:** row \`i\` ↔ tokenizer id \`i\`.  
-- **Healthy values:** no NaN/Inf; RMSNorm can steady scales.  
-- **Contract:** this stack uses RoPE later; no absolute PE on embeds.
-
-You rarely get a solo “embedding score.” Judges are downstream loss and same-architecture compares under a fixed setup—fitting the pretrain objective, dim budget, rare-token updates, and tie/untie choices all show up there.
-
-### Improving embeddings · whole-model impact
-
-| Lever | How | Whole-model impact |
-| --- | --- | --- |
-| **Better pretrain** | data, steps, stability | main path: embeds improve with the net |
-| **Change D** | width | global capacity; requires retrain |
-| **Tie / untie LM head** | share or split | small models often tie |
-| **Grow vocab** | append rows (random/mean/subword init) + continue train | new specials/domains; keep old rows |
-| **Change tokenizer** | new V | **rebuild embeds + re-pretrain** (or costly migration) |
-| **Warm-start rows** | copy from a related model | can speed convergence; wrong pairing destroys the model |
-| **Freeze embeds in FT** | small data | less overfit; may cap expressivity |
-
-From-zero order: freeze tokenizer → set \`V,D\` & tying → random embed + pretrain → append rows only when protocols need new specials. **Never** mix Llama embeds with a Qwen tokenizer.
-
-### What open models do
-
-| Model / line | How embeddings are done | Notes |
-| --- | --- | --- |
-| **Llama 3 / 3.2** | lookup; small sizes often **tie** LM head; **no** absolute PE on embeds | **course example**; RoPE for position |
-| **Qwen** | lookup + RoPE; V from their tokenizer | strict pairing |
-| **DeepSeek** | lookup; frontier focus on MLA/MoE etc. | multilingual tokenizer makes rows “worth more” |
-| **GPT line (public)** | larger V → larger embed; generation bumps rebuild embeds | \`o200k\` isn’t a light patch on \`cl100k\` embeds |
-| **BERT era** | token + segment + **absolute position** embeds | unlike modern decoder “pure lookup + RoPE” |
-| **MoE LLMs** | usually still a shared lookup; sparsity in FFN experts | embed isn’t the MoE headline, but V still costs |
-
-Consensus: embeddings are a **learnable lookup** factory-paired with the tokenizer; improving them ≈ better pretrain/tokenizer; open checkpoints store the matrix in safetensors—you write the same when training from zero.
-
-### In this course
-
-\`\`\`python
-self.weight = nn.Embedding(vocab_size, embed_dim)
-return self.weight(token_ids)
-\`\`\`
-
-\`\`\`bash
-python chapters/01-inference/ep03_embedding.py
-\`\`\`
-
-Expect shape, gather, mean |Δ| after one step, finiteness. Real Llama 1B: \`V≈128256\`, \`D=2048\` in the official checkpoint.
+Implemented in [\`arche/model.py\`](https://github.com/chaxus/arche/blob/main/arche/model.py) via \`nn.Embedding(cfg.vocab_size, cfg.embed_dim)\`.
 
 ## Run
 
@@ -459,9 +417,14 @@ Expect shape, gather, mean |Δ| after one step, finiteness. Real Llama 1B: \`V�
 python chapters/01-inference/ep03_embedding.py
 \`\`\`
 
+## Fix
+
+- **\`IndexError: index out of range in self\`**: token ID ≥ \`vocab_size\`; check tokenizer and model config match.
+- **Float tensor error**: \`nn.Embedding\` requires integer indices (\`torch.long\` / \`int64\`).
+
 ## Next
 
-**Pretrain** (\`/pretrain/\`): the next-token loop that **writes** those float rows (and the rest of the trunk).
+**Pretraining** (\`/pretrain/\`): how random embeddings and weights actually learn language by predicting the next token.
 
 `,
     latex: 'X = \\mathrm{Embed}(t_{1:L}) \\in \\mathbb{R}^{L \\times d}',
@@ -469,132 +432,77 @@ python chapters/01-inference/ep03_embedding.py
 {
     id: 'pretrain',
     ep: '18',
-    title: 'Pretrain',
-    summary: 'Next-token training: shift, CE, backprop—how embeds and weights get written.',
+    title: 'Pretraining',
+    summary: 'How random weights learn language: shift-by-1 next-token targets, hand-worked cross-entropy loss, and the 5-line training loop.',
     script: 'chapters/02-training/ep18_pretrain.py',
     partId: 'trunk',
-    estimatedMinutes: 15,
+    estimatedMinutes: 18,
     demo: 'pretrain',
     markdown: `## Idea
 
-**Causal language modeling** (next-token pretraining) is the self-supervised loop that turns raw text into useful weights. Given all tokens to the left, the model scores every vocabulary id for “what comes next,” and training raises the probability on the true next id. That objective writes embedding rows and almost the entire trunk—without it you only have a random shell, or you load someone else’s floats (as in the Llama example later). In one line: tokenize text → embed → forward → **shift** so position \`t\` predicts id \`t+1\` → cross-entropy → backward → optimizer step, repeated on huge corpora.
+At step 0, the embedding table and every weight matrix are random floats. **Pretraining** turns them into a language model with one deceptively simple self-supervised game over massive text: **read the prefix and predict the very next token.**
 
-Industry uses the same names: nanoGPT’s \`X,Y\` windows, Hugging Face “causal LM,” Llama 3 / DeepSeek “pretrain then align.”
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 128" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="Next-token pretraining loop">
+  <defs>
+    <marker id="pt-arr-en" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1l8 4-8 4z" fill="var(--ran-color-text-secondary, #555)" />
+    </marker>
+  </defs>
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="8" y="18" width="136" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="76" y="47" font-weight="600">1. Shift by 1</text>
+    <text x="76" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">x=[:-1] · y=[1:]</text>
+    <path d="M144 54h22" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#pt-arr-en)" />
+    <rect x="170" y="18" width="144" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="242" y="47" font-weight="600">2. Forward logits</text>
+    <text x="242" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">logits (B, T, V)</text>
+    <path d="M314 54h22" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#pt-arr-en)" />
+    <rect x="340" y="18" width="164" height="72" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="422" y="47" font-weight="600">3. Cross-Entropy</text>
+    <text x="422" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">loss = -ln(p_target)</text>
+    <path d="M504 54h22" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#pt-arr-en)" />
+    <rect x="530" y="18" width="202" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="631" y="47" font-weight="600">4. Backprop + Step</text>
+    <text x="631" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">backward() → AdamW.step()</text>
+    <text x="370" y="114" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">Repeat these 4 steps across trillions of tokens and language structure emerges</text>
+  </g>
+</svg>
+</figure>
 
-### The objective
+### 1. Shift by 1: scoring all \`T - 1\` predictions in one pass
 
-For a token sequence \\(x_1,\\ldots,x_T\\):
+For a 4-token sentence \`["The", "cat", "sat", "down"]\`, shifting by 1 turns it into 3 simultaneous questions:
 
-\\[
-p(x_1,\\ldots,x_T)=\\prod_t p(x_t \\mid x_{<t})
-\\]
-
-Training minimizes average **negative log-likelihood** = token-level **cross-entropy**. Labels come from the text itself (self-supervised)—no human “answer” column.
-
-| Name | Meaning |
-| --- | --- |
-| **logits** | Raw scores \`(batch, time, V)\` before softmax |
-| **next-token CE** | At each time, punish low probability on the true next id |
-| **causal** | Position \`t\` must not see tokens after \`t\` (mask / decoder stack) |
-
-### Why this design
-
-| Choice | Rationale |
-| --- | --- |
-| Predict **next** id | Turns any raw text into infinite training signal |
-| One forward → many positions | Length-\`T\` sequence yields ~\`T-1\` supervised guesses (causal mask makes each legal) |
-| CE on vocab | Matches “pick a discrete token”; differentiable via softmax |
-| Update **embeds + all bricks** | Embedding chapter’s floats are not hand-filled—they move here |
-| Pretrain **before** SFT/DPO | Align steers an already next-token-capable net; it does not invent the base skill |
-
-Inference vs training:
-
-| | Inference | Training (this chapter) |
+| Step | Visible prefix (future masked) | Target \`y\` |
 | --- | --- | --- |
-| True next id | Unknown | Known from the batch |
-| After logits | sample / argmax | CE vs true id |
-| Weights | usually frozen | updated every step |
-
-### Shift, loss, and one step
-
-Tiny example ids \`[10, 20, 30]\` (“The cat sat” style, fake ids):
-
-| Position | Sees (conceptually) | Must predict |
-| --- | --- | --- |
-| 0 | \`10\` | \`20\` |
-| 1 | \`10,20\` | \`30\` |
-
-**Implementation in this repo** ([\`arche/train/pretrain.py\`](https://github.com/chaxus/arche/blob/main/arche/train/pretrain.py)):
+| \`0\` | \`["The"]\` | \`"cat"\` |
+| \`1\` | \`["The", "cat"]\` | \`"sat"\` |
+| \`2\` | \`["The", "cat", "sat"]\` | \`"down"\` |
 
 \`\`\`python
-def lm_loss(logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
-    """Predict token t+1 from positions 0..T-1."""
-    return F.cross_entropy(
-        logits[:, :-1].reshape(-1, logits.size(-1)),  # drop last time
-        targets[:, 1:].reshape(-1),                   # drop first id
-    )
+shift_logits = logits[:, :-1, :]  # predictions at positions 0..T-2
+shift_labels = ids[:, 1:]         # ground-truth next tokens 1..T-1
 \`\`\`
 
-Same batch tensor is both input and label source: logits at \`t\` align with \`targets[t+1]\`.
+### 2. Hand-worked Cross-Entropy Loss = "How surprised is the model?"
 
-Full micro-step:
+Suppose the vocab has 3 words \`["cat", "dog", "car"]\` and the true next word is \`"cat"\`:
+- **Step 0 (guessing blindly)**: Softmax gives \`[0.10, 0.45, 0.45]\` → \`loss = -ln(0.10) ≈ 2.30\` (very surprised, big penalty).
+- **After training**: Softmax gives \`[0.90, 0.05, 0.05]\` → \`loss = -ln(0.90) ≈ 0.105\` (confident and accurate).
+- **Sanity-check baseline**: a randomly initialized model predicts \`1/V\` per token, so step-0 loss should always start near **\`ln(V)\`** (for \`V = 128,256\`, \`ln(128256) ≈ 11.76\`).
+
+### 3. The universal 5-line training step
+
+[\`arche/train/pretrain.py\`](https://github.com/chaxus/arche/blob/main/arche/train/pretrain.py) runs the exact same 5-line core used from toy models to frontier clusters:
 
 \`\`\`python
-opt.zero_grad(set_to_none=True)
-logits, _ = model(batch)       # (B, T, V)
-loss = lm_loss(logits, batch)
+opt.zero_grad()
+logits = model(ids)
+loss = next_token_loss(logits, ids)
 loss.backward()
 opt.step()
 \`\`\`
-
-Lab driver ([\`chapters/02-training/ep18_pretrain.py\`](https://github.com/chaxus/arche/blob/main/chapters/02-training/ep18_pretrain.py)): tiny \`Llama\` + random id batches + \`train_pretrain_steps\` → print loss start→end.
-
-**HF pitfall:** \`DataCollatorForLanguageModeling(mlm=False)\` often sets \`labels = input_ids\` **unshifted**; Transformers CausalLM shifts **inside** \`forward\`. Hand-written loops (ours / nanoGPT) shift explicitly. **Do not shift twice.**
-
-\`\`\`mermaid
-flowchart LR
-  batch[ids_BT] --> fwd[model_forward]
-  fwd --> logits[logits_BTV]
-  logits --> shift[logits_tm1_vs_ids_t]
-  shift --> ce[cross_entropy]
-  ce --> bwd[backward]
-  bwd --> adam[AdamW_step]
-\`\`\`
-
-At random init, loss ≈ \`log(V)\` (uniform over vocab).
-
-### Check yourself
-
-- Shift is exactly one token; causality holds (no future leak).
-- Gradients reach embedding rows and trunk; no NaNs.
-- Loss trends down over a sensible window; samples get less random.
-- At scale, the recipe matches published pretrain practice (later chapters).
-
-### Levers for the whole model
-
-| Lever | Impact |
-| --- | --- |
-| More / better tokens | Main capability ceiling |
-| Correct shift / mask | Silent wrong objective if broken |
-| LR / clip / accum | Finishability (next chapter) |
-| Under-train | Weak embeds **and** deep layers |
-
-Up next: **data windows**, **optimizers**, and **frontier scale recipes**—this chapter stays focused on the objective plus one step.
-
-### Industry pointers
-
-- Raschka FAQ: constructing input/target windows  
-- nanoGPT \`train.py\`: readable full loop  
-- HF LLM Course ch7.6: causal LM from scratch  
-- Llama 3 / DeepSeek reports: same family of objective, different scale & architecture  
-
-### This course
-
-\`\`\`bash
-python chapters/02-training/ep18_pretrain.py
-\`\`\`
-
-Page playground: drag lr / steps. Forward stack details come in RMSNorm→… after the data/optim primers.
 
 ## Run
 
@@ -602,107 +510,62 @@ Page playground: drag lr / steps. Forward stack details come in RMSNorm→… af
 python chapters/02-training/ep18_pretrain.py
 \`\`\`
 
+## Fix
+
+- **Loss drops to \`0\` immediately**: you aligned \`logits[:, :-1]\` with \`ids[:, :-1]\` (leaking the current token instead of shifting by 1).
+- **Loss explodes to \`NaN\`**: learning rate too high or missing gradient clipping.
+
 ## Next
 
-**Pretrain data** (\`/pretrain-data/\`): how batches and sliding windows are built.
+**Pretraining data** (\`/pretrain-data/\`): how variable-length documents get cleaned, packed, and batched into \`(B, T)\`.
 
 `,
   },
 {
     id: 'pretrain-data',
     ep: '18b',
-    title: 'Pretrain data',
-    summary: 'Windows, packing, batches—how text becomes (B, T) for the CE loop.',
+    title: 'Pretraining data',
+    summary: 'Turning variable-length documents into dense (B, T) batches: Padding waste vs Packing with <EOS> and data hygiene.',
     script: 'chapters/02-training/ep18_pretrain.py',
     partId: 'trunk',
-    estimatedMinutes: 12,
+    estimatedMinutes: 14,
     markdown: `## Idea
 
-Pretraining needs tensors the loss can actually score: **\`(batch, time)\` id matrices** built from raw text. The path is document → tokenize → pack or cut fixed windows → batch → (optional) pad and mask. The objective from the previous chapter is fixed; **data shape** decides what signal each step sees. Bad windows—padding counted as labels, leaked future context, sloppy packing—quietly waste or corrupt training. Keep **labels aligned with the same shift rule** as \`lm_loss\`, whether you shift in the collator or inside the model.
+The training loop expects a rectangular integer tensor **\`(B, T)\`** (\`B\` sequences of exact length \`T\`). Real text varies wildly—from 15-token tweets to 200K-token books. The **pretraining data pipeline** cleans raw text and packs it into \`(B, T)\` without wasting GPU compute.
 
-### What goes into a batch
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 132" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="Padding vs Packing sequences for pretraining">
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)">
+    <text x="16" y="24" font-weight="600" fill="var(--ran-color-text-secondary, #555)">Naive Padding (wastes GPU FLOPs on empty PAD slots):</text>
+    <rect x="16" y="32" width="180" height="28" rx="6" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="106" y="50" text-anchor="middle">Doc A (3 tokens)</text>
+    <rect x="200" y="32" width="220" height="28" rx="6" fill="none" stroke="var(--ran-color-border, #ccc)" stroke-dasharray="4 3" />
+    <text x="310" y="50" text-anchor="middle" fill="var(--ran-color-text-secondary, #888)">PAD  PAD  PAD  PAD (wasted)</text>
+    <text x="16" y="84" font-weight="600" fill="var(--arche-teal, #0f766e)">Production Packing (concatenate + EOS separator, 100% full):</text>
+    <rect x="16" y="92" width="150" height="28" rx="6" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 14%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="91" y="110" text-anchor="middle">Doc A (3)</text>
+    <rect x="170" y="92" width="64" height="28" rx="6" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--arche-teal, #0f766e)" />
+    <text x="202" y="110" text-anchor="middle" font-size="11" font-weight="600">&lt;EOS&gt;</text>
+    <rect x="238" y="92" width="120" height="28" rx="6" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 14%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="298" y="110" text-anchor="middle">Doc B (2)</text>
+    <rect x="362" y="92" width="64" height="28" rx="6" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--arche-teal, #0f766e)" />
+    <text x="394" y="110" text-anchor="middle" font-size="11" font-weight="600">&lt;EOS&gt;</text>
+    <rect x="430" y="92" width="290" height="28" rx="6" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 14%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="575" y="110" text-anchor="middle">Doc C start → fills entire row T</text>
+  </g>
+</svg>
+</figure>
 
-| Piece | Role |
-| --- | --- |
-| **document** | Raw text (web, books, code, …) |
-| **token ids** | Tokenizer output (BPE etc.) |
-| **window / block** | Length-\`T\` slice the model sees at once (\`T\` ≈ context) |
-| **batch** | Stack \`B\` windows → shape \`(B, T)\` |
-| **labels** | Same ids, interpreted with shift (or HF’s internal shift) |
+### 1. Padding vs Packing by numbers
 
-Two common layouts:
+With window \`T = 8\`, two short docs of length 3 and 2 put in separate padded rows waste **11 of 16 slots (69%)**. **Packing** joins documents into one stream separated by \`<EOS>\` and slices fixed blocks of length \`T\`—giving **100% token utilization** (optionally paired with a document-boundary attention mask so Doc B never attends across \`<EOS>\` into Doc A).
 
-| Layout | Idea |
-| --- | --- |
-| **Sliding / chunked** | Cut long token streams into non-overlap or stride-\`T\` blocks (nanoGPT style) |
-| **Packed** | Concatenate many short docs with separators / attention boundaries so GPUs stay full |
+### 2. Four data hygiene pillars
 
-### Design pressures
-
-| Pressure | Consequence |
-| --- | --- |
-| GPU likes dense \`(B,T)\` | Prefer packing over tiny ragged sequences |
-| Context length \`T\` | Caps how far “next token” can look back |
-| Pad tokens | Must **not** train as if they were real next words (mask or ignore_index) |
-| Doc boundaries | Blind concat can invent fake “next tokens” across unrelated docs unless you mask |
-
-### Toy windows in this repo
-
-Lab batches are random ids for teaching the **loop**, not real corpora:
-
-\`\`\`python
-# ep18-style: B windows of length T, vocab V
-batch = torch.randint(0, V, (B, T))
-logits, _ = model(batch)
-loss = lm_loss(logits, batch)  # uses batch[:, 1:] as targets
-\`\`\`
-
-Production sketch (conceptual, nanoGPT-like):
-
-\`\`\`python
-# tokens: 1D long stream of ids
-ix = torch.randint(0, len(tokens) - T, (B,))
-x = torch.stack([tokens[i : i + T] for i in ix])
-y = torch.stack([tokens[i + 1 : i + T + 1] for i in ix])
-# then CE(model(x), y)  — y already shifted; don't shift again
-\`\`\`
-
-**HF:** if collator leaves \`labels == input_ids\`, the **model** shifts; if you build \`y\` yourself, your CE must **not** shift again.
-
-\`\`\`mermaid
-flowchart TD
-  docs[raw_docs] --> tok[tokenizer]
-  tok --> stream[id_stream]
-  stream --> win[cut_or_pack_windows]
-  win --> bat[stack_batch_BT]
-  bat --> loss[same_shift_as_lm_loss]
-\`\`\`
-
-### Check yourself
-
-- Every supervised position has a real next id (or is masked out).
-- Label/input shift matches your loss implementation—no double shift.
-- Token utilization is high (little pure padding).
-- The domain mix matches what you want the model to learn.
-
-### Levers for the whole model
-
-| Lever | Impact |
-| --- | --- |
-| Cleaner / more tokens | Stronger base model |
-| Longer \`T\` | Better long-range next-token skill (cost ↑) |
-| Packing quality | Throughput and effective updates/day |
-| Domain mix | What the model becomes “fluent” at |
-
-### This course
-
-No separate script yet—reuse:
-
-\`\`\`bash
-python chapters/02-training/ep18_pretrain.py
-\`\`\`
-
-Treat random batches as “fake windows.” Real dataloaders appear when you leave the toy spine.
+1. **Deduplication**: remove mirrored web pages and boilerplate so the model generalizes instead of memorizing.
+2. **Quality filtering**: drop garbled OCR, SEO spam, and low-signal text.
+3. **Domain mixture**: balance web, books, code, and math—high-quality code and textbooks reliably lift reasoning across the board.
+4. **Decontamination**: strip evaluation benchmarks from training data so scores reflect real capability.
 
 ## Run
 
@@ -710,101 +573,63 @@ Treat random batches as “fake windows.” Real dataloaders appear when you lea
 python chapters/02-training/ep18_pretrain.py
 \`\`\`
 
+## Fix
+
+- **Forgot \`ignore_index=pad_id\`**: if padding is used without masking loss, the model learns to spam \`PAD\`.
+- **Missing \`<EOS>\` between packed docs**: the model never learns when to stop generating.
+
 ## Next
 
-**Pretrain optim** (\`/pretrain-optim/\`): AdamW, lr, grad clip, accumulation.
+**Pretraining optimization** (\`/pretrain-optim/\`): AdamW, warmup + cosine schedules, gradient clipping, and accumulation.
 
 `,
   },
 {
     id: 'pretrain-optim',
     ep: '18c',
-    title: 'Pretrain optim',
-    summary: 'AdamW, lr, clip, accumulation—making the CE step stable.',
+    title: 'Pretraining optimization',
+    summary: 'Why plain SGD fails on Transformers: AdamW, Warmup + Cosine LR schedules, gradient clipping, and accumulation.',
     script: 'chapters/02-training/ep18_pretrain.py',
     partId: 'trunk',
-    estimatedMinutes: 12,
+    estimatedMinutes: 15,
     markdown: `## Idea
 
-Once the loss is right, **the optimizer side** of each step decides whether weights move in a stable way. AdamW, learning rate (and schedules), gradient clipping, and gradient accumulation are the usual knobs. Correct CE with a bad optimizer still gives NaNs, divergence, or a flat loss—past toy scale, **how you step** is what makes a run finish. The skeleton is: \`zero_grad\` → forward → loss → \`backward\` → (optional clip) → \`optimizer.step\` → (optional lr schedule; accumulate over micro-batches when VRAM forces small \`B\`).
+Computing gradients is only half the story. Applying naive \`w -= lr * grad\` to a deep Transformer quickly explodes into \`NaN\`. **AdamW, learning-rate schedules, and gradient clipping** are the suspension, gearbox, and speed limiter that keep pretraining fast and stable.
 
-### Knobs you will touch
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 144" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="Warmup and cosine learning rate schedule">
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="11.5" fill="var(--ran-color-text, #111)">
+    <rect x="16" y="12" width="708" height="106" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <line x1="60" y1="98" x2="690" y2="98" stroke="var(--ran-color-text-secondary, #888)" stroke-width="1.2" />
+    <line x1="60" y1="26" x2="60" y2="98" stroke="var(--ran-color-text-secondary, #888)" stroke-width="1.2" />
+    <path d="M 60 96 L 145 32 C 300 32, 460 88, 680 90" fill="none" stroke="var(--arche-teal, #0f766e)" stroke-width="2.6" />
+    <line x1="145" y1="26" x2="145" y2="98" stroke="var(--arche-teal, #0f766e)" stroke-width="1" stroke-dasharray="4 3" />
+    <text x="102" y="24" text-anchor="middle" font-weight="600" fill="var(--arche-teal, #0f766e)">1. Warmup</text>
+    <text x="380" y="48" text-anchor="middle" font-weight="600" fill="var(--arche-teal, #0f766e)">2. Cosine decay (peak → ~10%)</text>
+    <text x="44" y="36" text-anchor="end" fill="var(--ran-color-text-secondary, #666)">lr_max</text>
+    <text x="44" y="96" text-anchor="end" fill="var(--ran-color-text-secondary, #666)">0</text>
+    <text x="370" y="134" text-anchor="middle" fill="var(--ran-color-text-secondary, #666)">Ramp up gently from random weights, descend fast mid-run, polish with small steps at the end</text>
+  </g>
+</svg>
+</figure>
 
-| Knob | Role |
-| --- | --- |
-| **AdamW** | Adaptive moments + **decoupled weight decay** (default in Llama/nanoGPT-style recipes) |
-| **lr** | Step size; too high → explode; too low → crawl |
-| **schedule** | Warmup then decay (cosine / WSD / …) so early steps don’t thrash random embeds |
-| **grad clip** | Cap global grad norm (e.g. 1.0) against spikes |
-| **grad accum** | Sum grads over \`K\` micro-batches ≈ larger effective batch |
+### 1. Why AdamW is the universal default
 
-This repo’s toy loop ([\`train_pretrain_steps\`](https://github.com/chaxus/arche/blob/main/arche/train/pretrain.py)):
+1. **First moment \`m\` (momentum)**: smooths noisy batch gradients.
+2. **Second moment \`v\` (per-parameter adaptive scaling)**: automatically brakes steep parameters and speeds up flat ones.
+3. **Decoupled Weight Decay (\`W\`)**: gently shrinks weights toward zero (\`weight_decay ≈ 0.1\`, skipped on norms/biases).
 
-\`\`\`python
-opt = torch.optim.AdamW(model.parameters(), lr=lr)
-for batch in batches:
-    opt.zero_grad(set_to_none=True)
-    logits, _ = model(batch)
-    loss = lm_loss(logits, batch)
-    loss.backward()
-    opt.step()
-\`\`\`
+> **VRAM reality**: AdamW stores two FP32 states (\`m\`, \`v\`) per parameter—\`8 bytes × 1B = 8 GB\` for optimizer state alone!
 
-No schedule or clip yet—on purpose. Production adds them around the same skeleton.
+### 2. Three stability essentials
 
-### Why each piece exists
+| Tool | What it prevents | Standard recipe |
+| --- | --- | --- |
+| **Warmup + Cosine LR** | Early gradient blow-up on random weights | Linearly ramp \`0 → lr_max\` over 1–3% of steps, then cosine decay to \`0.1 × lr_max\` |
+| **Gradient Clipping** | One bad batch spiking gradients to 500 | \`clip_grad_norm_(params, 1.0)\` rescales total grad norm back to \`1.0\` |
+| **Gradient Accumulation** | Running out of VRAM on large batches | Run 4 micro-batches of 16, accumulate grads, then call \`opt.step()\` once (mathematically identical to batch=64) |
 
-| Choice | Rationale |
-| --- | --- |
-| AdamW over plain SGD | Sparse-ish token grads + many params; adaptive scales help |
-| Weight decay | Mild regularization; AdamW’s form matches LLM practice |
-| Warmup | Early CE is huge (\`~log V\`); blunt lr shreds init |
-| Clip | One bad batch shouldn’t blow FP math |
-| Accum | Fit long \`T\` / big models on limited VRAM while keeping effective batch |
-
-### Gradient accumulation sketch
-
-\`\`\`python
-opt.zero_grad(set_to_none=True)
-for micro in micro_batches:
-    loss = lm_loss(*model_and_shift(micro)) / K
-    loss.backward()          # grads accumulate
-torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-opt.step()
-# scheduler.step()  # if any
-\`\`\`
-
-\`\`\`mermaid
-flowchart LR
-  mb[micro_batches] --> bwd[backward_x_K]
-  bwd --> clip[clip_grad_norm]
-  clip --> step[AdamW_step]
-  step --> sch[lr_schedule]
-\`\`\`
-
-### Check yourself
-
-- No NaN/Inf in loss or grads after clip.
-- \`zero_grad\` runs once per **optimizer** step—not forgotten under accumulation.
-- Loss trends down over a sensible window.
-- When you scale up, lr schedule matches a known recipe.
-
-### Levers for the whole model
-
-| Lever | Impact |
-| --- | --- |
-| lr / warmup | Trainability of deep stacks + embeds |
-| effective batch (B×accum×world) | Noise vs stability of updates |
-| clip threshold | Spike survival vs under-updating |
-| Wrong decay | Over-shrink or under-regularize weights |
-
-### This course
-
-\`\`\`bash
-python chapters/02-training/ep18_pretrain.py
-\`\`\`
-
-Page demo: try higher lr until loss misbehaves—that’s the optim lesson in miniature.
+Modern runs also use **BF16 mixed precision** (half the memory, 2×+ speed, same exponent range as FP32 so it rarely overflows).
 
 ## Run
 
@@ -812,88 +637,65 @@ Page demo: try higher lr until loss misbehaves—that’s the optim lesson in mi
 python chapters/02-training/ep18_pretrain.py
 \`\`\`
 
+## Fix
+
+- **Sudden loss spikes**: verify \`clip_grad_norm_\` is enabled and check learning rate.
+- **Forgot \`opt.zero_grad()\`**: gradients accumulate indefinitely and diverge within steps.
+
 ## Next
 
-**Pretrain scale** (\`/pretrain-scale/\`): how frontier recipes stretch the same loop.
+**Pretraining scale** (\`/pretrain-scale/\`): Chinchilla scaling laws, modern over-training, and DP/TP/PP parallelism.
 
 `,
   },
 {
     id: 'pretrain-scale',
     ep: '18d',
-    title: 'Pretrain scale',
-    summary: 'Same next-token loop at frontier scale: tokens, stages, parallelism.',
+    title: 'Pretraining scale',
+    summary: 'Scaling the same next-token loop to trillions of tokens: Chinchilla laws, modern over-training, and 3D parallelism.',
     script: 'chapters/02-training/ep18_pretrain.py',
     partId: 'trunk',
-    estimatedMinutes: 10,
+    estimatedMinutes: 14,
     markdown: `## Idea
 
-The next-token loop you already know is the same one frontier labs run—they stretch it with **more tokens, staged recipes, and parallelism**, not a different objective. Llama 3.2 ~1B and trillion-token runs share **CE + one step**; they differ in data volume, lr schedules, cluster math, and sometimes **architecture** (dense vs MoE). This chapter is a map so “toy loss went down” does not feel like graduation. Read published recipes as extensions of pretrain, pretrain-data, and pretrain-optim: same loss, harder data, optim, and engineering.
+From a 1M-param laptop toy to Llama 3.2 1B (9T tokens) or a 405B frontier model, **the next-token loss equation never changes**. What changes at scale are **how you budget parameters vs. tokens, multi-stage training, and how you split work across GPUs**.
 
-### Axes that change with scale
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 132" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="3D parallelism: Data, Tensor, and Pipeline parallelism">
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="10" y="16" width="226" height="82" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="123" y="42" font-weight="600">Data Parallel (DP / FSDP)</text>
+    <text x="123" y="64" font-size="11" fill="var(--ran-color-text-secondary, #666)">Each GPU gets different batches</text>
+    <text x="123" y="82" font-size="11" fill="var(--ran-color-text-secondary, #666)">Average grads across GPUs</text>
+    <rect x="256" y="16" width="226" height="82" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="369" y="42" font-weight="600">Tensor Parallel (TP)</text>
+    <text x="369" y="64" font-size="11" fill="var(--ran-color-text-secondary, #666)">Slice single matmuls across GPUs</text>
+    <text x="369" y="82" font-size="11" fill="var(--ran-color-text-secondary, #666)">Needs fast intra-node NVLink</text>
+    <rect x="502" y="16" width="228" height="82" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="616" y="42" font-weight="600">Pipeline Parallel (PP)</text>
+    <text x="616" y="64" font-size="11" fill="var(--ran-color-text-secondary, #666)">Layers 1–8 on A, 9–16 on B</text>
+    <text x="616" y="82" font-size="11" fill="var(--ran-color-text-secondary, #666)">Relay micro-batches in stages</text>
+    <text x="370" y="120" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">1B models only need DP/FSDP; 70B–405B+ models combine DP + TP + PP</text>
+  </g>
+</svg>
+</figure>
 
-| Axis | Toy (this course) | Frontier-shaped |
-| --- | --- | --- |
-| **Tokens** | A few random batches | Trillions of real tokens |
-| **Steps / stages** | One flat loop | Multi-stage LR, data mixes, context lengthening |
-| **Batch** | Tiny \`B,T\` | Huge effective batch via accum + data parallel |
-| **Model** | Tiny dense \`Llama\` | Dense 1B–70B+ or MoE (DeepSeek) with MLA/experts |
-| **Hardware** | One process | Megatron/FSDP/pipeline-style sharding |
+### 1. Scaling laws: why feed 9 trillion tokens to a 1B model?
 
-Llama 3-style public reports: long pretrain on curated mixes, then shorter high-quality anneal / long-context phases—still next-token at heart.
+- **Chinchilla compute-optimal (2022)**: ~20 tokens per parameter (\`D ≈ 20N\`), which puts a 1B model at 20B tokens for cheapest training.
+- **Inference-optimal over-training (modern practice)**: once shipped, a small model runs billions of inferences cheaply. So labs deliberately **over-train** small models—Llama 3.2 1B saw **9 trillion tokens (9,000× its parameter count!)**.
 
-DeepSeek-V2/V3: **same causal LM family**, different **block** (MLA + MoE)—see Frontier chapters; training still CE + big-data optim.
+### 2. Three stages of modern pretraining
 
-### Common illusions after ep18
+1. **Main pretraining (~90% FLOPs)**: trillions of tokens at \`4K–8K\` context.
+2. **High-quality annealing (final ~5%)**: decay LR sharply on top-grade textbooks, code, and math for a big jump in accuracy.
+3. **Long-context extension**: adjust RoPE scaling (Chapter 13) and continue training from \`8K\` out to \`128K\`.
 
-| Illusion | Reality |
-| --- | --- |
-| “Loss fell on random ids” | Proves the **loop**, not language skill |
-| “Copy AdamW defaults” | Defaults need warmup/schedule/clip at scale |
-| “Bigger model only” | Data quality × tokens often dominate |
-| “SFT will fix a bad base” | Align edits style; weak pretrain stays weak |
+### 3. Splitting across GPUs
 
-### Reading a recipe in four lines
-
-When you open Llama / DeepSeek / Megatron writeups, map:
-
-1. **Objective** → still next-token CE (Pretrain)  
-2. **Data** → mixes, packing, context schedule (Pretrain data)  
-3. **Optim** → AdamW, lr shape, clip, effective batch (Pretrain optim)  
-4. **Systems** → parallel strategy, precision, checkpointing (later / ops)
-
-\`\`\`mermaid
-flowchart TD
-  obj[same_CE_objective] --> data[more_better_tokens]
-  data --> opt[stable_large_batch_optim]
-  opt --> sys[multi_GPU_sharding]
-  sys --> align[then_SFT_DPO]
-\`\`\`
-
-### Check yourself
-
-- You can name which axis a paper changed (data, optim, systems, arch).
-- MoE **architecture** is not a different **loss**.
-- You expect more engineering before “reproduce Llama.”
-
-### Levers for the whole model
-
-| Lever | Impact |
-| --- | --- |
-| Token budget | Primary capability driver |
-| Staged data / LR | Stability + late quality |
-| Parallel efficiency | Whether the budget is usable |
-| Arch (GQA/MoE/MLA) | Cost per token & memory—not a new objective |
-
-### This course
-
-Still the toy entry:
-
-\`\`\`bash
-python chapters/02-training/ep18_pretrain.py
-\`\`\`
-
-Next in the spine: dense **bricks** (RMSNorm→…) so the forward behind \`model(batch)\` is no longer a black box—then HF weight align, then **SFT/DPO**.
+- **DP / FSDP (ZeRO-3)**: shard weights and optimizer states across GPUs while splitting data batches.
+- **TP**: slice individual weight matrices across GPUs inside a single NVLink node.
+- **PP**: assign consecutive layer blocks to different nodes and stream micro-batches through.
 
 ## Run
 
@@ -901,9 +703,13 @@ Next in the spine: dense **bricks** (RMSNorm→…) so the forward behind \`mode
 python chapters/02-training/ep18_pretrain.py
 \`\`\`
 
+## Fix
+
+- **OOM on a single GPU**: shrink micro-batch + use gradient accumulation, BF16 mixed precision, and activation checkpointing.
+
 ## Next
 
-**RMSNorm** (\`/rmsnorm/\`): first trunk brick inside the forward you just trained.
+**RMSNorm** (\`/rmsnorm/\`): now we open up the Llama 3.2 1B trunk and hand-write every building block one by one.
 
 `,
   },
@@ -911,69 +717,52 @@ python chapters/02-training/ep18_pretrain.py
     id: 'rmsnorm',
     ep: '04',
     title: 'RMSNorm',
-    summary: 'Keep layer scales sane before attention and MLP.',
+    summary: 'Why deep nets need normalization: hand-worked 2-number RMSNorm trace, why it replaces LayerNorm, and Pre-Norm FP32 stability.',
     script: 'chapters/01-inference/ep04_rmsnorm.py',
     partId: 'trunk',
-    estimatedMinutes: 12,
+    estimatedMinutes: 14,
     markdown: `## Idea
 
-**RMSNorm** keeps each token’s activations on a stable scale: divide by root-mean-square, then multiply a learnable \`γ\`. There is no mean subtraction and no bias. Deep next-token stacks blow up or collapse without that steadying step; Llama-style **pre-norm** (normalize before attention and MLP) is what makes depth trainable from scratch. In practice you place \`RMSNorm(D)\` at each pre-norm site, initialize \`γ ≈ 1\`, and train it with the rest of the net.
+A token vector passes through 16 (or 100+) matrix multiplies. Without stabilization, a 1.2× drift per layer explodes into \`1.2^16 ≈ 18.5×\`—or \`NaN\` in deep models. **RMSNorm** acts as a voltage regulator before every sublayer, rescaling each vector's root-mean-square magnitude back to \`1\` and multiplying by a learned gain \`γ\`.
 
-### Formula and code
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 124" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="RMSNorm pipeline">
+  <defs>
+    <marker id="rms-arr-en" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1l8 4-8 4z" fill="var(--ran-color-text-secondary, #555)" />
+    </marker>
+  </defs>
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="8" y="18" width="136" height="70" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="76" y="46" font-weight="600">Input x</text>
+    <text x="76" y="68" font-size="11" fill="var(--ran-color-text-secondary, #666)">[3.0, 4.0]</text>
+    <path d="M144 53h24" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#rms-arr-en)" />
+    <rect x="172" y="18" width="186" height="70" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="265" y="46" font-weight="600">Compute RMS</text>
+    <text x="265" y="68" font-size="11" fill="var(--ran-color-text-secondary, #666)">√((9+16)/2 + ε) ≈ 3.54</text>
+    <path d="M358 53h24" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#rms-arr-en)" />
+    <rect x="386" y="18" width="150" height="70" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="461" y="46" font-weight="600">Divide by RMS</text>
+    <text x="461" y="68" font-size="11" fill="var(--ran-color-text-secondary, #666)">[0.85, 1.13]</text>
+    <path d="M536 53h24" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#rms-arr-en)" />
+    <rect x="564" y="18" width="166" height="70" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="647" y="46" font-weight="600">Scale by learned γ</text>
+    <text x="647" y="68" font-size="11" fill="var(--ran-color-text-secondary, #666)">Per-feature gain</text>
+    <text x="370" y="112" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">Normalizes only the last dim D per token; computes squares in FP32 to avoid underflow</text>
+  </g>
+</svg>
+</figure>
 
-\\[
-\\mathrm{RMSNorm}(x)=\\frac{x}{\\sqrt{\\mathrm{mean}(x^2)+\\varepsilon}}\\odot\\gamma
-\\]
+### 1. Hand-worked 2-number trace
 
-Repo ([\`arche/norms.py\`](https://github.com/chaxus/arche/blob/main/arche/norms.py)):
+For \`x = [3.0, 4.0]\` (\`ε = 1e-5\`, \`γ = [1, 1]\`):
+1. Mean square: \`(9 + 16) / 2 = 12.5\`
+2. \`RMS = √(12.5 + 1e-5) ≈ 3.5355\`
+3. Output: \`[3.0 / 3.5355, 4.0 / 3.5355] ≈ [0.849, 1.131]\` (new RMS = \`1.0\`).
 
-\`\`\`python
-variance = x_f.pow(2).mean(dim=-1, keepdim=True)
-x_normed = x_f * torch.rsqrt(variance + self.eps)
-return (self.weight.float() * x_normed).to(orig_dtype)
-\`\`\`
+### 2. Why RMSNorm replaced LayerNorm
 
-Math runs in float32, then casts back—the same stability trick HF Llama uses.
-
-### Compared with LayerNorm and placement
-
-| Choice | Rationale |
-| --- | --- |
-| No mean center | Slightly cheaper; Llama/Qwen recipe |
-| Learnable \`γ\` only | Scale per channel after unit-RMS |
-| **Pre-norm** | Stabilize *inputs* to attn/MLP so depth survives |
-| After embed, before bricks | First “steady the ruler” once vectors exist |
-
-GPT-2-era teaching often used LayerNorm + post-norm. This course’s example is **RMSNorm + pre-norm**.
-
-### Wiring it in
-
-| Step | Do |
-| --- | --- |
-| 1 | \`RMSNorm(D)\` before attention and before SwiGLU (see block) |
-| 2 | Final RMSNorm before LM head (see stack) |
-| 3 | Match \`ε\` to the checkpoint (\`norm_eps\`) |
-| 4 | Train / load; don’t swap LN↔RMSN under foreign weights |
-
-### Check yourself
-
-- Output shape matches input; \`ε\` is set; pre-norm sites match the recipe.
-- With \`γ=1\`, per-token RMS ≈ 1; fewer NaNs in a deep forward.
-- Full-model loss and HF align are the real judge.
-
-### Levers for the whole model
-
-| Lever | Impact |
-| --- | --- |
-| LN → RMSN | Architecture change ⇒ retrain |
-| Pre vs post | Depth trainability |
-| \`γ\` / lr | Couples to convergence |
-
-### This course
-
-\`\`\`bash
-python chapters/01-inference/ep04_rmsnorm.py
-\`\`\`
+RMSNorm drops mean-centering (\`x - μ\`) and bias \`β\`, saving ~10–15% kernel time with virtually identical accuracy. Llama applies it **Pre-Norm** (before attention and FFN) and upcasts to FP32 inside the variance reduction.
 
 ## Run
 
@@ -981,9 +770,13 @@ python chapters/01-inference/ep04_rmsnorm.py
 python chapters/01-inference/ep04_rmsnorm.py
 \`\`\`
 
+## Fix
+
+- **Normalizing over \`dim=1\` (sequence)**: leaks future tokens across positions; always normalize over \`dim=-1\`.
+
 ## Next
 
-**RoPE** (\`/rope/\`): write position into Q/K.
+**RoPE** (\`/rope/\`): injecting relative word order into Q and K via 2D rotation.
 
 `,
     latex:
@@ -993,63 +786,43 @@ python chapters/01-inference/ep04_rmsnorm.py
     id: 'rope',
     ep: '05',
     title: 'RoPE',
-    summary: 'Put position into Q/K with rotations—not a PE table on embeds.',
+    summary: 'Self-attention is order-blind: see how rotating Q and K like clock hands turns absolute positions into relative distances.',
     script: 'chapters/01-inference/ep05_rope.py',
     partId: 'trunk',
-    estimatedMinutes: 15,
+    estimatedMinutes: 16,
     demo: 'rope',
     markdown: `## Idea
 
-**RoPE** (Rotary Position Embedding) rotates query and key vectors by token position so **relative distance** shows up in the attention dot product. Embeddings say *which* token; attention still needs *where*. Absolute position tables on the embedding are an older pattern; modern dense Llama, Qwen, and DeepSeek apply RoPE on Q and K. Pick \`rope_theta\`, cache cos/sin, combine with \`rotate_half\` on Q/K; long-context scaling is a later knob.
+Pure self-attention is permutation-invariant—it cannot tell \`"dog bites man"\` from \`"man bites dog"\`. **RoPE (Rotary Position Embedding)** solves this geometrically: split \`Q\` and \`K\` into 2D pairs and rotate token \`m\` by angle \`m·θ\`.
 
-### Apply step in code
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 132" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="RoPE 2D rotation by token position">
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="16" y="14" width="212" height="90" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="122" y="38" font-weight="600">Pos m = 0 (0°)</text>
+    <circle cx="122" cy="74" r="20" fill="none" stroke="var(--ran-color-border, #ccc)" />
+    <line x1="122" y1="74" x2="142" y2="74" stroke="var(--arche-teal, #0f766e)" stroke-width="2.4" />
+    <rect x="264" y="14" width="212" height="90" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="370" y="38" font-weight="600">Pos m = 1 (+θ)</text>
+    <circle cx="370" cy="74" r="20" fill="none" stroke="var(--ran-color-border, #ccc)" />
+    <line x1="370" y1="74" x2="384" y2="60" stroke="var(--arche-teal, #0f766e)" stroke-width="2.4" />
+    <rect x="512" y="14" width="212" height="90" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="618" y="38" font-weight="600">Dot depends on (m - n)θ</text>
+    <text x="618" y="64" font-size="11.5" fill="var(--ran-color-text-secondary, #555)">Distance 5 - 2 = 3</text>
+    <text x="618" y="84" font-size="11.5" fill="var(--ran-color-text-secondary, #555)">equals 105 - 102 = 3</text>
+    <text x="370" y="122" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">Rotation preserves norms and automatically encodes relative distance</text>
+  </g>
+</svg>
+</figure>
 
-Repo ([\`arche/rope.py\`](https://github.com/chaxus/arche/blob/main/arche/rope.py)):
+### 1. Why rotation works
 
-\`\`\`python
-def apply_rotary_emb(x, cos, sin):
-    return (x * cos) + (rotate_half(x) * sin)
-\`\`\`
+When \`q\` at position \`m\` rotates by \`mθ\` and \`k\` at position \`n\` rotates by \`nθ\`, their dot product depends **only on \`(m - n)θ\`**—the relative distance! Each 2D pair uses a different frequency (fast hands track nearby words, slow hands track long-range context).
 
-\`build_rope_cache\` precomputes cos/sin for \`0 .. seq_len-1\`. Attention slices by \`start_pos\` when decoding with cache.
+### 2. Two rules to remember
 
-### Design choices
-
-| Choice | Rationale |
-| --- | --- |
-| Rotate Q/K only | V stays content; positions live in scores |
-| Relative via rotation | Dot(q_m, k_n) depends on \`m-n\` |
-| Large \`theta\` (Llama 3: 500k) | Supports longer contexts than old 10k |
-| Match checkpoint \`theta\`/scale | Wrong PE ⇒ silent quality death under loaded weights |
-
-### Wiring from scratch
-
-| Step | Do |
-| --- | --- |
-| 1 | Even \`head_dim\`; build inv-freq from \`theta\` |
-| 2 | Cache cos/sin up to max seq (memory tradeoff) |
-| 3 | Apply after Q/K project, before SDPA |
-| 4 | Long context: Llama-3 wavelength smoothing (\`rope-scaling\` later) |
-
-### Check yourself
-
-- Shapes unchanged; even head dim; RoPE on both Q and K.
-- Checkpoint \`theta\` and scale factors match.
-- Nearby tokens score differently than distant ones.
-
-### Levers for the whole model
-
-| Lever | Impact |
-| --- | --- |
-| Theta / scaling | Long-context behavior |
-| Absolute PE → RoPE | Modern default; don’t mix families with foreign weights |
-| Skip RoPE | Model can’t reliably use order |
-
-### This course
-
-\`\`\`bash
-python chapters/01-inference/ep05_rope.py
-\`\`\`
+1. **Rotate \`Q\` and \`K\` only—never \`V\`**.
+2. **Match HF \`rotate_half\` pairing** (first half paired with second half) when loading Llama checkpoints; Llama 3.2 uses \`rope_theta = 500,000\` for longer context.
 
 ## Run
 
@@ -1057,9 +830,13 @@ python chapters/01-inference/ep05_rope.py
 python chapters/01-inference/ep05_rope.py
 \`\`\`
 
+## Fix
+
+- **Logits mismatch against HF**: interleaved even/odd pairing vs \`rotate_half\` split-half pairing—always match the checkpoint convention.
+
 ## Next
 
-**GQA** (\`/gqa/\`): head layout that saves KV cache.
+**GQA attention** (\`/gqa/\`): combining Q, K, V, RoPE, causal masking, and 4× KV-head sharing.
 
 `,
     latex:
@@ -1069,69 +846,45 @@ python chapters/01-inference/ep05_rope.py
     id: 'gqa',
     ep: '06',
     title: 'GQA attention',
-    summary: 'Share KV across query groups to shrink the decode cache.',
+    summary: 'Step-by-step scaled dot-product attention with causal masking, and how GQA shares 8 KV heads across 32 Q heads to cut KV cache 4×.',
     script: 'chapters/01-inference/ep06_gqa.py',
     partId: 'trunk',
     estimatedMinutes: 18,
     demo: 'gqa',
     markdown: `## Idea
 
-**Grouped-Query Attention (GQA)** uses more query heads than KV heads: groups of Q heads **share** one K/V head. It is still fully causal attention. Full multi-head attention stores a separate KV pair per Q head, so decode memory grows fast with sequence length; GQA shrinks the KV cache with a usually small quality cost. Llama 3.2 ~1B runs **32 Q / 8 KV**. Pick divisible \`n_q\` and \`n_kv\`, project, apply RoPE, **repeat_interleave** KV to line up with Q, then SDPA; the cache stores only \`n_kv\` heads.
+**Self-attention** is the only layer where tokens talk to each other: each token's **Query \`Q\`** dot-products with earlier **Keys \`K\`** to score relevance, then takes a weighted sum of **Values \`V\`**. **GQA (Grouped-Query Attention)** lets multiple \`Q\` heads share one \`K/V\` head, slashing inference memory by 4× in Llama 3.2 1B.
 
-### Shapes in this repo
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 132" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="MHA vs GQA vs MQA head sharing">
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="10" y="14" width="224" height="86" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="122" y="38" font-weight="600">Classic MHA (1:1)</text>
+    <text x="122" y="60" font-size="11" fill="var(--ran-color-text-secondary, #666)">32 Q heads, 32 KV heads</text>
+    <text x="122" y="80" font-size="11" fill="var(--ran-color-text-secondary, #666)">Heavy KV cache</text>
+    <rect x="256" y="14" width="228" height="86" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="370" y="38" font-weight="600">Llama 3.2 GQA (4:1)</text>
+    <text x="370" y="60" font-size="11" fill="var(--ran-color-text-secondary, #666)">32 Q heads share 8 KV heads</text>
+    <text x="370" y="80" font-size="11" fill="var(--arche-teal, #0f766e)">4× smaller KV cache, near-MHA quality</text>
+    <rect x="506" y="14" width="224" height="86" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="618" y="38" font-weight="600">Extreme MQA (32:1)</text>
+    <text x="618" y="60" font-size="11" fill="var(--ran-color-text-secondary, #666)">All Q heads share 1 KV head</text>
+    <text x="618" y="80" font-size="11" fill="var(--ran-color-text-secondary, #666)">Smallest cache, slight quality drop</text>
+    <text x="370" y="120" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">GQA is the standard across Llama 3, Qwen, Mistral, and Gemma</text>
+  </g>
+</svg>
+</figure>
 
-[\`CausalSelfAttention\`](https://github.com/chaxus/arche/blob/main/arche/attention.py):
+### 1. Four steps of causal attention
 
-\`\`\`python
-q = self.q_proj(x).view(bsz, seq_len, self.num_heads, self.head_dim)
-k = self.k_proj(x).view(bsz, seq_len, self.num_kv_heads, self.head_dim)
-# ... RoPE ...
-k_full = new_cache.k.repeat_interleave(self.n_rep, dim=1)
-v_full = new_cache.v.repeat_interleave(self.n_rep, dim=1)
-attn = F.scaled_dot_product_attention(q, k_full, v_full, is_causal=...)
-\`\`\`
+1. **Scaled dot product**: \`scores = (Q @ K^T) / √d_k\` (dividing by \`√64 = 8\` keeps Softmax out of saturation).
+2. **Causal mask**: fill the upper triangle (future tokens) with \`-inf\`.
+3. **Softmax**: \`weights = softmax(scores, dim=-1)\` (\`e^(-inf) = 0\`, so future tokens get zero weight).
+4. **Weighted Value sum**: \`out = weights @ V\`, concatenate heads, and project with \`W_o\`.
 
-\`n_rep = num_heads // num_kv_heads\`. Cache appends **narrow** K/V; broadcast only for the matmul.
+### 2. GQA in one line
 
-### MHA, GQA, MQA, and MLA
-
-| Layout | Idea | Cost |
-| --- | --- | --- |
-| **MHA** | \`n_kv = n_q\` | Richest, biggest cache |
-| **GQA** | \`n_kv\` divides \`n_q\` | Open midsize default |
-| **MQA** | \`n_kv = 1\` | Extreme cache save |
-| **MLA** | Compressed latent KV | Frontier (DeepSeek)—later part |
-
-Changing head counts ⇒ **retrain** (or lose the checkpoint).
-
-### Wiring from scratch
-
-| Step | Do |
-| --- | --- |
-| 1 | Fix \`embed_dim = n_q × head_dim\` |
-| 2 | Pick \`n_kv\` that divides \`n_q\` |
-| 3 | Bias-free Q/K/V/O linears (Llama contract) |
-| 4 | Causal mask on prefill; with cache, attend all past keys |
-
-### Check yourself
-
-- Valid groups; causal; weight head counts match config.
-- Cache bytes ≈ \`n_kv/n_q\` of MHA.
-- Quality holds vs MHA at the same width.
-
-### Levers for the whole model
-
-| Lever | Impact |
-| --- | --- |
-| Fewer KV heads | Decode memory / speed |
-| Too few | Quality cliff |
-| MLA path | Different compression story (Frontier) |
-
-### This course
-
-\`\`\`bash
-python chapters/01-inference/ep06_gqa.py
-\`\`\`
+Expand the 8 KV heads to 32 via \`repeat_interleave(4, dim=1)\` during attention, while caching only the 8 KV heads during serving—cutting KV memory by 75%.
 
 ## Run
 
@@ -1139,9 +892,13 @@ python chapters/01-inference/ep06_gqa.py
 python chapters/01-inference/ep06_gqa.py
 \`\`\`
 
+## Fix
+
+- **Masking with \`0\` instead of \`-inf\`**: \`e^0 = 1\` leaks future tokens into Softmax.
+
 ## Next
 
-**SwiGLU** (\`/swiglu/\`): the dense FFN.
+**SwiGLU** (\`/swiglu/\`): the gated per-token feed-forward network that holds two-thirds of the model's parameters.
 
 `,
   },
@@ -1149,62 +906,50 @@ python chapters/01-inference/ep06_gqa.py
     id: 'swiglu',
     ep: '07',
     title: 'SwiGLU',
-    summary: 'Modern feed-forward: gated SiLU times up, then down.',
+    summary: 'Attention mixes across tokens; SwiGLU processes each token through a learned soft gate. Hand-worked gating trace and 3-matrix parameter budget.',
     script: 'chapters/01-inference/ep07_swiglu.py',
     partId: 'trunk',
-    estimatedMinutes: 12,
+    estimatedMinutes: 14,
     markdown: `## Idea
 
-**SwiGLU** is the gated feed-forward block: \`down(silu(gate(x)) * up(x))\` with three **bias-free** linear layers. Attention mixes *across* positions; the FFN transforms *each* position on its own. SwiGLU—not a plain GELU MLP—is the dense default in Llama and Qwen; MoE experts are often the same brick. Pick \`intermediate_dim\`, three projection matrices, and place the module after the second pre-norm in each block.
+If attention is a "team meeting" across tokens, the **FFN (Feed-Forward Network)** is each token returning to its desk to think independently—holding **two-thirds of the model's parameters**. Modern LLMs replace 2-matrix ReLU MLPs with **SwiGLU**: a 3-matrix gated block \`down(SiLU(gate(x)) ⊙ up(x))\`.
 
-### Code in the repo
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 132" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="SwiGLU gated feed-forward network">
+  <defs>
+    <marker id="sw-arr-en" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1l8 4-8 4z" fill="var(--ran-color-text-secondary, #555)" />
+    </marker>
+  </defs>
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="8" y="40" width="112" height="52" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="64" y="63" font-weight="600">Input x</text>
+    <text x="64" y="81" font-size="11" fill="var(--ran-color-text-secondary, #666)">2,048-D</text>
+    <path d="M120 56 L166 36" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#sw-arr-en)" />
+    <path d="M120 76 L166 96" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#sw-arr-en)" />
+    <rect x="170" y="12" width="184" height="44" rx="8" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="262" y="38" font-weight="600">Gate: SiLU(x W_gate)</text>
+    <rect x="170" y="74" width="184" height="44" rx="8" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="262" y="100" font-weight="600">Value: x W_up</text>
+    <path d="M354 34 L410 56" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#sw-arr-en)" />
+    <path d="M354 96 L410 74" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#sw-arr-en)" />
+    <circle cx="430" cy="65" r="18" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--arche-teal, #0f766e)" stroke-width="1.8" />
+    <text x="430" y="70" font-weight="700" font-size="15">⊙</text>
+    <path d="M448 65h34" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#sw-arr-en)" />
+    <rect x="486" y="40" width="114" height="52" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="543" y="63" font-weight="600">W_down</text>
+    <text x="543" y="81" font-size="11" fill="var(--ran-color-text-secondary, #666)">8,192 → 2,048</text>
+    <path d="M600 65h24" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#sw-arr-en)" />
+    <rect x="628" y="40" width="102" height="52" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="679" y="63" font-weight="600">Output</text>
+    <text x="679" y="81" font-size="11" fill="var(--ran-color-text-secondary, #666)">2,048-D</text>
+  </g>
+</svg>
+</figure>
 
-[\`arche/mlp.py\`](https://github.com/chaxus/arche/blob/main/arche/mlp.py):
+### 1. Hand-worked gate intuition
 
-\`\`\`python
-class SwiGLU(nn.Module):
-    def forward(self, x):
-        return self.down_proj(F.silu(self.gate_proj(x)) * self.up_proj(x))
-\`\`\`
-
-Gate and up expand \`D → I\`; down returns \`I → D\`. No bias—matches Llama weight files.
-
-### Gated FFN vs plain MLP
-
-| Choice | Rationale |
-| --- | --- |
-| SiLU gate × up | Soft gating; empirically strong for LMs |
-| Three mats | Slightly more params than two-mat GELU MLP at same \`I\` |
-| No bias | Smaller, matches open Llama/Qwen tensors |
-| Position-wise | Parallelizable; pairs with residual |
-
-### Wiring from scratch
-
-| Step | Do |
-| --- | --- |
-| 1 | Choose \`I\` (Llama 3.2 1B-style intermediate from config) |
-| 2 | \`gate_proj\`, \`up_proj\`, \`down_proj\` bias=False |
-| 3 | Place after \`post_attention_layernorm\` |
-| 4 | MoE later: many SwiGLUs + router |
-
-### Check yourself
-
-- In/out dim \`D\`; no bias; SiLU on the gate branch.
-- Judge via full-model loss / quality, not an isolated FFN.
-
-### Levers for the whole model
-
-| Lever | Impact |
-| --- | --- |
-| Wider \`I\` | Capacity and FLOPs |
-| GELU → SwiGLU | Needs retrain |
-| MoE experts | Same brick × E, sparse fire |
-
-### This course
-
-\`\`\`bash
-python chapters/01-inference/ep07_swiglu.py
-\`\`\`
+For a channel where \`gate = 2.0\` (\`SiLU(2.0) ≈ 1.76\`) and \`up = 3.0\`, the product is \`5.28\` (wide open); when \`gate = -4.0\` (\`SiLU(-4.0) ≈ -0.07\`), the channel is nearly shut off (\`-0.21\`). That content-dependent soft switch consistently beats plain ReLU at the same compute budget.
 
 ## Run
 
@@ -1212,9 +957,13 @@ python chapters/01-inference/ep07_swiglu.py
 python chapters/01-inference/ep07_swiglu.py
 \`\`\`
 
+## Fix
+
+- **Swapping \`gate_proj\` and \`up_proj\` when loading weights**: \`SiLU\` must be applied to \`gate_proj\` (\`w1\`), never \`up_proj\` (\`w3\`).
+
 ## Next
 
-**Transformer block** (\`/block/\`): sandwich the pieces.
+**Transformer block** (\`/block/\`): wiring RMSNorm, RoPE, GQA, and SwiGLU into one Pre-Norm residual decoder layer.
 
 `,
     latex: '\\mathrm{FFN}(x)=W_d\\big(\\mathrm{SiLU}(W_g x)\\odot W_u x\\big)',
@@ -1223,74 +972,55 @@ python chapters/01-inference/ep07_swiglu.py
     id: 'block',
     ep: '08',
     title: 'Transformer block',
-    summary: 'One residual sandwich you stack many times.',
+    summary: 'Wiring RMSNorm, RoPE, GQA, and SwiGLU into one Pre-Norm residual layer, and why residual highways keep deep gradients alive.',
     script: 'chapters/01-inference/ep08_block.py',
     partId: 'trunk',
-    estimatedMinutes: 12,
+    estimatedMinutes: 14,
     markdown: `## Idea
 
-One **Transformer block** is the repeatable layer in a decoder stack: pre-RMSNorm → attention → residual → pre-RMSNorm → SwiGLU → residual. Residuals are what let you stack many identical layers without the gradient dying—the input and output stay the same shape so you can repeat the block \`N\` times (Llama 3.2 ~1B uses **N=16**). In arche you wire this sandwich once in [\`block.py\`](https://github.com/chaxus/arche/blob/main/arche/block.py); each layer owns its own weights, and the stack chapter repeats the block.
-
-### Forward pass
-
-[\`TransformerBlock\`](https://github.com/chaxus/arche/blob/main/arche/block.py):
+All four parts are built. One **Llama Transformer block** wires them together in two clean lines using **Pre-Norm + Residual Connections**:
 
 \`\`\`python
-h, new_cache = self.self_attn(self.input_layernorm(x), cache=cache, start_pos=start_pos)
-x = x + h
-x = x + self.mlp(self.post_attention_layernorm(x))
-return x, new_cache
+x = x + self.attn(self.attn_norm(x), cos, sin, mask)
+x = x + self.mlp(self.mlp_norm(x))
 \`\`\`
 
-\`\`\`mermaid
-flowchart LR
-  x[x] --> n1[RMSNorm]
-  n1 --> attn[GQA_RoPE]
-  attn --> add1[x_plus_h]
-  add1 --> n2[RMSNorm]
-  n2 --> ffn[SwiGLU]
-  ffn --> add2[x_plus_ffn]
-\`\`\`
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 126" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="Pre-Norm Transformer decoder block with residual connections">
+  <defs>
+    <marker id="blk-arr-en" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1l8 4-8 4z" fill="var(--ran-color-text-secondary, #555)" />
+    </marker>
+  </defs>
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="8" y="42" width="76" height="44" rx="8" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="46" y="68" font-weight="600">Input x</text>
+    <path d="M84 64h26" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#blk-arr-en)" />
+    <rect x="114" y="42" width="160" height="44" rx="8" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="194" y="68" font-weight="600">RMSNorm → GQA</text>
+    <path d="M96 64 V18 H312 V46" fill="none" stroke="var(--arche-teal, #0f766e)" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#blk-arr-en)" />
+    <text x="204" y="14" font-size="11" fill="var(--arche-teal, #0f766e)">Residual highway (+ x)</text>
+    <path d="M274 64h20" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#blk-arr-en)" />
+    <circle cx="312" cy="64" r="14" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--arche-teal, #0f766e)" stroke-width="1.8" />
+    <text x="312" y="69" font-weight="700">+</text>
+    <path d="M326 64h34" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#blk-arr-en)" />
+    <rect x="364" y="42" width="176" height="44" rx="8" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="452" y="68" font-weight="600">RMSNorm → SwiGLU</text>
+    <path d="M342 64 V18 H578 V46" fill="none" stroke="var(--arche-teal, #0f766e)" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#blk-arr-en)" />
+    <path d="M540 64h20" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#blk-arr-en)" />
+    <circle cx="578" cy="64" r="14" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--arche-teal, #0f766e)" stroke-width="1.8" />
+    <text x="578" y="69" font-weight="700">+</text>
+    <path d="M592 64h30" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#blk-arr-en)" />
+    <rect x="626" y="42" width="104" height="44" rx="8" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="678" y="68" font-weight="600">Out (B,T,D)</text>
+    <text x="370" y="114" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">Identical input/output shape lets you stack 16 to 128 blocks cleanly</text>
+  </g>
+</svg>
+</figure>
 
-### Residuals and pre-norm
+### Why residual connections (\`x + ...\`) are non-negotiable
 
-| Choice | Why it matters |
-| --- | --- |
-| Residual add | Gradient highway; identity path if sublayer ≈0 |
-| Pre-norm (not post) | Modern deep training stability |
-| Attn then MLP | Llama/Qwen mainline (not parallel attn∥MLP) |
-| Per-layer KV cache | Decode reuses past K/V per block |
-
-### Build from scratch
-
-| Step | Do |
-| --- | --- |
-| 1 | Instantiate norms, \`CausalSelfAttention\`, \`SwiGLU\` from config |
-| 2 | Keep in/out \`embed_dim\` |
-| 3 | Thread \`cache\` / \`start_pos\` for generate |
-| 4 | Repeat \`N\` times in the stack |
-
-### Check yourself
-
-| Must hold | |
-| --- | --- |
-| Residuals are adds; pre-norm placement; shape \`(B,T,D)\` | |
-| Cache isolated per layer | |
-| Worth aiming for | Deep stack still trains / loads without NaNs |
-
-### Tuning the whole model
-
-| Lever | Impact |
-| --- | --- |
-| Larger \`N\` | Capability and cost |
-| Post → pre-norm | Enables deep from-zero training |
-| Swap insides (MLA/MoE) | Frontier variants; block boundary stays |
-
-### This course
-
-\`\`\`bash
-python chapters/01-inference/ep08_block.py
-\`\`\`
+Each layer only needs to predict a small refinement \`Δx\`, and during backpropagation \`d(x + f(x))/dx = 1 + f'(x)\` creates an unobstructed gradient highway all the way back to layer 1.
 
 ## Run
 
@@ -1298,9 +1028,13 @@ python chapters/01-inference/ep08_block.py
 python chapters/01-inference/ep08_block.py
 \`\`\`
 
+## Fix
+
+- **Overwriting \`x = norm(x)\` before adding**: always add the sublayer output to the *un-normalized* residual stream \`x\`.
+
 ## Next
 
-**Stack + LM head** (\`/stack/\`).
+**Stack + LM head** (\`/stack/\`): stacking 16 blocks and projecting back to 128,256 vocab logits.
 
 `,
   },
@@ -1308,64 +1042,51 @@ python chapters/01-inference/ep08_block.py
     id: 'stack',
     ep: '09',
     title: 'Stack + LM head',
-    summary: 'Full path: embed → blocks → vocab scores (logits).',
+    summary: 'Stacking 16 Transformer blocks, adding the final RMSNorm + tied LM head, and auditing Llama 3.2 1B\'s 1.24B parameter budget.',
     script: 'chapters/01-inference/ep09_stack.py',
     partId: 'trunk',
-    estimatedMinutes: 12,
+    estimatedMinutes: 14,
     markdown: `## Idea
 
-The **dense causal LM shell** wires embedding, \`Block×N\`, final RMSNorm, and the vocabulary head: \`ids → embed → Block×N → final RMSNorm → Linear(V) → logits\`. A single block is not yet a language model—this stack is what pretrain’s \`model(batch)\` has been calling from the outside. Build from config (\`V,D,N,heads,…\`), optionally **tie** LM head and embeddings (common on small Llamas), then init, load, or pretrain.
+Because every block preserves \`(B, T, 2048)\`, assembling the complete Llama 3.2 1B forward pass is straightforward: **Embedding → 16 × Transformer Block → Final RMSNorm → tied \`lm_head\` (\`2,048 → 128,256\` logits)**.
 
-### Forward pass
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 122" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="Full Llama 3.2 1B architecture from token IDs to logits">
+  <defs>
+    <marker id="stk-arr-en" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1l8 4-8 4z" fill="var(--ran-color-text-secondary, #555)" />
+    </marker>
+  </defs>
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="8" y="18" width="116" height="68" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="66" y="46" font-weight="600">Embedding</text>
+    <text x="66" y="68" font-size="11" fill="var(--ran-color-text-secondary, #666)">(B,T)→(B,T,2048)</text>
+    <path d="M124 52h22" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#stk-arr-en)" />
+    <rect x="150" y="18" width="176" height="68" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="238" y="46" font-weight="600">16 × Blocks</text>
+    <text x="238" y="68" font-size="11" fill="var(--ran-color-text-secondary, #666)">Always (B,T,2048)</text>
+    <path d="M326 52h22" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#stk-arr-en)" />
+    <rect x="352" y="18" width="118" height="68" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="411" y="46" font-weight="600">Final RMSNorm</text>
+    <text x="411" y="68" font-size="11" fill="var(--ran-color-text-secondary, #666)">Stabilize scale</text>
+    <path d="M470 52h22" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#stk-arr-en)" />
+    <rect x="496" y="18" width="234" height="68" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="613" y="46" font-weight="600">LM Head (tied to Embedding)</text>
+    <text x="613" y="68" font-size="11" fill="var(--ran-color-text-secondary, #666)">(B,T,2048) → logits (B,T,128256)</text>
+    <text x="370" y="110" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">With this chapter, you have hand-written the entire Llama 3.2 1B trunk</text>
+  </g>
+</svg>
+</figure>
 
-[\`Llama\`](https://github.com/chaxus/arche/blob/main/arche/model.py):
+### Llama 3.2 1B parameter budget
 
-\`\`\`python
-x = self.embed_tokens(input_ids)
-for layer, cache in zip(self.layers, caches):
-    x, new_cache = layer(x, cache=cache, start_pos=start_pos)
-x = self.norm(x)
-return self.lm_head(x), new_caches
-\`\`\`
-
-Logits shape \`(B, T, V)\` — exactly what \`lm_loss\` consumes after shift.
-
-### Tying and final norm
-
-| Choice | Why it matters |
-| --- | --- |
-| Final RMSNorm | Stabilize before vocab projection |
-| Tie head↔embed | Fewer params; common at ~1B |
-| Untied head | More freedom at larger scales |
-| Shared config object | One source of truth for HF map |
-
-### Build from scratch
-
-| Step | Do |
-| --- | --- |
-| 1 | Fill \`Llama32Config\` (vocab, dims, heads, rope, …) |
-| 2 | \`ModuleList\` of \`N\` blocks |
-| 3 | Set \`tie_word_embeddings\` before init/load |
-| 4 | Train with pretrain loop **or** \`from_pretrained\` |
-
-### Check yourself
-
-| Must hold | Logits \`(B,T,V)\`; config ↔ weights; tying consistent |
-| Worth aiming for | Quality after load or enough pretrain steps |
-
-### Tuning the whole model
-
-| Lever | Impact |
-| --- | --- |
-| Depth / width / V | Architecture-level; retrain or migrate carefully |
-| MoE swap | Replaces SwiGLU inside blocks—skeleton stays |
-| Optimize modules | Don’t “tune the stack alone” without data/optim |
-
-### This course
-
-\`\`\`bash
-python chapters/01-inference/ep09_stack.py
-\`\`\`
+| Component | Params | Share |
+| --- | --- | --- |
+| **Embedding (tied with \`lm_head\`)** | **263M** | 21.3% |
+| **16 × GQA Attention** | **168M** | 13.6% |
+| **16 × SwiGLU FFN** | **805M** | **65.1%** |
+| **All RMSNorm \`γ\`** | **68K** | < 0.01% |
+| **Total** | **≈ 1.24B** | **100%** |
 
 ## Run
 
@@ -1373,9 +1094,13 @@ python chapters/01-inference/ep09_stack.py
 python chapters/01-inference/ep09_stack.py
 \`\`\`
 
+## Fix
+
+- **Missing \`lm_head.weight\` when loading checkpoints**: tie \`lm_head.weight = embed_tokens.weight\`.
+
 ## Next
 
-**Load weights** (\`/weights/\`): fill the shell with Llama floats.
+**Load weights** (\`/weights/\`): loading Meta's official \`.safetensors\` weights into your hand-written model.
 
 `,
   },
@@ -1383,77 +1108,55 @@ python chapters/01-inference/ep09_stack.py
     id: 'weights',
     ep: '10',
     title: 'Load weights',
-    summary: 'Copy real Llama 3.2 tensors into our modules.',
+    summary: 'Loading official Meta .safetensors weights into your hand-written Llama trunk: key mapping, zero-copy mmap, and strict=True checks.',
     script: 'chapters/01-inference/ep10_load_weights.py',
     partId: 'trunk',
-    estimatedMinutes: 20,
+    estimatedMinutes: 14,
     markdown: `## Idea
 
-This chapter **loads** an open Llama 3.2 checkpoint into your handwritten stack: safetensors / HF names land in arche’s \`state_dict\` through a **key map**. Random weights mean a correct graph with nonsense text—official floats turn the same forward into a language model right away. You already saw how pretrain *writes* those floats; here you **borrow** a finished run so generate and HF align work without your own cluster. Accept the license, download, map keys, pair the **official tokenizer**, and sanity-check shapes.
+Your Llama 3.2 1B skeleton is complete, but its matrices still hold random numbers. This chapter loads Meta's official **\`.safetensors\`** weights into every layer by name—bringing your hand-written code to life.
 
-### Entry point
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 124" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="Safetensors weight loading and key mapping">
+  <defs>
+    <marker id="wt-arr-en" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1l8 4-8 4z" fill="var(--ran-color-text-secondary, #555)" />
+    </marker>
+  </defs>
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="8" y="18" width="164" height="70" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="90" y="46" font-weight="600">model.safetensors</text>
+    <text x="90" y="68" font-size="11" fill="var(--ran-color-text-secondary, #666)">HF keys + raw tensor bytes</text>
+    <path d="M172 53h28" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#wt-arr-en)" />
+    <rect x="204" y="18" width="236" height="70" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="322" y="46" font-weight="600">Key map + shape check</text>
+    <text x="322" y="68" font-size="11" fill="var(--ran-color-text-secondary, #666)">layers.0.self_attn.q_proj → blocks.0.attn.q</text>
+    <path d="M440 53h28" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#wt-arr-en)" />
+    <rect x="472" y="18" width="258" height="70" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="601" y="46" font-weight="600">load_state_dict(strict=True)</text>
+    <text x="601" y="68" font-size="11" fill="var(--ran-color-text-secondary, #666)">Fail loudly on any mismatch</text>
+    <text x="370" y="112" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">Never hide bugs with strict=False—one uninitialized layer silently ruins output</text>
+  </g>
+</svg>
+</figure>
 
-[\`from_pretrained\`](https://github.com/chaxus/arche/blob/main/arche/load_weights.py) builds \`Llama(cfg)\` and copies HF tensors into matching names.
+### Why \`.safetensors\` replaced \`.bin\`
 
-| Path | Role |
-| --- | --- |
-| **Load (this chapter)** | Example checkpoint → speak immediately |
-| **Pretrain (earlier)** | How those floats get written from zero |
-| **HF align (next-next)** | Proof map + formulas match HF logits |
-
-### Mapping pitfalls
-
-| Risk | Effect |
-| --- | --- |
-| Wrong key / transpose | Silent garbage or crash |
-| Wrong tokenizer | Ids point at wrong embed rows |
-| Dtype / device slip | Slow or NaN |
-| Partial load | “Runs” but broken layers |
-
-### Checklist
-
-| Step | Do |
-| --- | --- |
-| 1 | \`huggingface-cli login\` if gated |
-| 2 | Resolve model id (course default Llama 3.2 ~1B) |
-| 3 | Config → empty \`Llama\` → copy weights |
-| 4 | Always use the **same** tokenizer as the checkpoint |
-
-### Check yourself
-
-| Must hold | No missing/unexpected keys; shapes match |
-| Must hold | Tokenizer vocabulary size = embed rows |
-| Worth aiming for | Short generate looks like language; HF align later |
-
-### Tuning the whole model
-
-| Lever | Impact |
-| --- | --- |
-| Fix key map | Unlocks all downstream demos |
-| Resume your own ckpt | Same API, your floats |
-| Quantized loads | Later serve chapters |
-
-### This course
-
-\`\`\`bash
-huggingface-cli login
-python chapters/01-inference/ep10_load_weights.py
-\`\`\`
+Legacy PyTorch \`.bin\` files use Python \`pickle\` (arbitrary code execution risk + full memory copy). \`.safetensors\` stores a pure JSON header plus raw contiguous tensor bytes—safe and zero-copy \`mmap\`-friendly.
 
 ## Run
 
 \`\`\`bash
-huggingface-cli login
-python chapters/01-inference/ep10_load_weights.py
+python chapters/01-inference/ep10_weights.py
 \`\`\`
 
 ## Fix
 
-License, login, mirror—same class of issues as tokenizer download.
+- **\`Missing key: lm_head.weight\`**: Llama 3.2 1B ties \`lm_head.weight\` to \`embed_tokens.weight\` (\`tie_word_embeddings: true\`), so bind them in code.
 
 ## Next
 
-**Text generation** (\`/generate/\`): loop sample on logits.
+**Text generation** (\`/generate/\`): autoregressive decoding with Temperature, Top-k, and Top-p sampling.
 
 `,
   },
@@ -1461,65 +1164,45 @@ License, login, mirror—same class of issues as tokenizer download.
     id: 'generate',
     ep: '11',
     title: 'Text generation',
-    summary: 'Loop: logits → sample → append → repeat.',
+    summary: 'The autoregressive decode loop: hand-worked Temperature math, Top-k, and Top-p (nucleus) sampling.',
     script: 'chapters/01-inference/ep11_generate.py',
     partId: 'trunk',
     estimatedMinutes: 15,
     markdown: `## Idea
 
-**Autoregressive generation** is the loop that turns logits into text: score → pick the next token id → append → stop. A trained or loaded stack only emits scores until you wrap it in this loop; products differ in sampling and stop rules, but they all share the same shape. Take last-position logits, optional temperature / top-k, greedy or sample, halt on EOS or max length—KV cache (next chapter) makes the same loop fast at long outputs.
+One forward pass returns \`128,256\` candidate logits for the next position. **Autoregressive generation** picks one token via sampling, appends it to the sequence, and feeds the sequence back in until \`<|eot_id|>\` or \`max_new_tokens\`.
 
-### Loop skeleton
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 124" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="Sampling pipeline: logits to temperature, top-k, top-p, and next token">
+  <defs>
+    <marker id="gen-arr-en" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1l8 4-8 4z" fill="var(--ran-color-text-secondary, #555)" />
+    </marker>
+  </defs>
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="8" y="18" width="128" height="70" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="72" y="46" font-weight="600">Raw Logits</text>
+    <text x="72" y="68" font-size="11" fill="var(--ran-color-text-secondary, #666)">[2.0, 1.0, -3.0]</text>
+    <path d="M136 53h22" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#gen-arr-en)" />
+    <rect x="162" y="18" width="142" height="70" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="233" y="46" font-weight="600">Divide by Temp T</text>
+    <text x="233" y="68" font-size="11" fill="var(--ran-color-text-secondary, #666)">Low=sharp · High=flat</text>
+    <path d="M304 53h22" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#gen-arr-en)" />
+    <rect x="330" y="18" width="184" height="70" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="422" y="46" font-weight="600">Top-k / Top-p trim</text>
+    <text x="422" y="68" font-size="11" fill="var(--ran-color-text-secondary, #666)">Cut junk tail tokens</text>
+    <path d="M514 53h22" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#gen-arr-en)" />
+    <rect x="540" y="18" width="190" height="70" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="635" y="46" font-weight="600">Sample 1 token → append</text>
+    <text x="635" y="68" font-size="11" fill="var(--ran-color-text-secondary, #666)">Stop on EOS</text>
+    <text x="370" y="112" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">Always picking argmax is greedy; calibrated sampling produces natural text</text>
+  </g>
+</svg>
+</figure>
 
-[\`arche/generate.py\`](https://github.com/chaxus/arche/blob/main/arche/generate.py) roughly:
+### Hand-worked Temperature & Top-p
 
-\`\`\`python
-# each step
-logits, caches = model(ids_or_last_token, caches=caches, start_pos=...)
-next_id = sample(logits[:, -1, :], temperature=..., top_k=...)  # or argmax
-# append; break on EOS / max_new_tokens
-\`\`\`
-
-Prefill runs the full prompt once; decode feeds one new token at a time when cache is on.
-
-### Knobs are not weights
-
-| Knob | Changes |
-| --- | --- |
-| Temperature / top-k / top-p | Style of picks—not the model floats |
-| Greedy argmax | Deterministic, often dull |
-| EOS / max length | UX and safety bounds |
-| Chat template | How roles become ids (later device/quant/chat) |
-
-### Wire it up
-
-| Step | Do |
-| --- | --- |
-| 1 | Encode prompt with the **paired** tokenizer |
-| 2 | Forward → take last time’s logits |
-| 3 | Sample or argmax → append id |
-| 4 | Repeat until stop; decode ids → text |
-
-### Check yourself
-
-| Must hold | Stops; only past tokens visible; valid vocab ids |
-| Worth aiming for | With real weights, coherent short completions |
-| Worth aiming for | Same prompt + greedy ≈ stable across runs |
-
-### Tuning behavior without retraining
-
-| Lever | Impact |
-| --- | --- |
-| Sampling only | Behavior without retraining |
-| No KV cache | Correct but O(T²) feel—fix next |
-| Constrained decoding | Structured outputs |
-| Bad stop rules | Runaway or clipped answers |
-
-### This course
-
-\`\`\`bash
-python chapters/01-inference/ep11_generate.py
-\`\`\`
+For logits \`[2.0, 1.0]\`: \`T=1.0\` gives \`[73%, 27%]\`; \`T=0.5\` sharpens to \`[88%, 12%]\`; \`T=2.0\` flattens to \`[62%, 38%]\`. **Top-k** keeps the top \`k\` tokens; **Top-p** (e.g. \`0.9\`) keeps the smallest top set whose cumulative probability reaches \`90%\`, adapting dynamically to model confidence.
 
 ## Run
 
@@ -1527,91 +1210,71 @@ python chapters/01-inference/ep11_generate.py
 python chapters/01-inference/ep11_generate.py
 \`\`\`
 
+## Fix
+
+- **Repetitive loops**: switch from greedy (\`T=0\`) to \`temperature=0.7, top_p=0.9\` and stop on \`eos_token_id\`.
+
 ## Next
 
-**HF align** (\`/hf-align/\`): prove the handwritten stack matches HF.
+**HF logits align** (\`/hf-align/\`): proving numerical parity against official Hugging Face Transformers.
 
 `,
   },
 {
     id: 'hf-align',
     ep: '21',
-    title: 'HF logits alignment',
-    summary: 'Check our logits against Hugging Face on a short prompt.',
+    title: 'HF logits align',
+    summary: 'Fluent English is not proof of correctness: differential logits testing against official Hugging Face Transformers.',
     script: 'chapters/01-inference/ep21_hf_align.py',
     partId: 'trunk',
-    estimatedMinutes: 20,
+    estimatedMinutes: 14,
     markdown: `## Idea
 
-**HF align** runs the same short prompt through arche and Hugging Face Llama 3.2, then compares logits—max absolute diff and whether argmax matches. That’s the Part 1 proof your key map, RMSNorm, RoPE, GQA, SwiGLU, and stack layout aren’t merely shape-correct. Fix dtype, load both models, encode one prompt, forward, and report; skip cleanly when weights or login aren’t available.
+The sneakiest LLM bugs don't crash—they quietly degrade quality. The gold-standard check is **differential logits testing**: feed the exact same \`input_ids\` into your \`arche.Llama\` and \`transformers.AutoModelForCausalLM\`, and assert \`max(|logits_a - logits_b|) < 1e-4\` in FP32 (\`< 2e-2\` in BF16).
 
-### What the script reports
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 120" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="Differential logits alignment against Hugging Face Transformers">
+  <defs>
+    <marker id="al-arr-en" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1l8 4-8 4z" fill="var(--ran-color-text-secondary, #555)" />
+    </marker>
+  </defs>
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="10" y="34" width="144" height="52" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="82" y="57" font-weight="600">Same token IDs</text>
+    <text x="82" y="75" font-size="11" fill="var(--ran-color-text-secondary, #666)">eval() · no dropout</text>
+    <path d="M154 50 L206 32" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#al-arr-en)" />
+    <path d="M154 70 L206 88" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#al-arr-en)" />
+    <rect x="210" y="10" width="210" height="42" rx="8" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="315" y="36" font-weight="600">arche.Llama → logits_a</text>
+    <rect x="210" y="68" width="210" height="42" rx="8" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="315" y="94" font-weight="600">HF Transformers → logits_b</text>
+    <path d="M420 31 L472 52" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#al-arr-en)" />
+    <path d="M420 89 L472 68" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#al-arr-en)" />
+    <rect x="476" y="28" width="254" height="64" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--arche-teal, #0f766e)" />
+    <text x="603" y="54" font-weight="600">max(|logits_a - logits_b|)</text>
+    <text x="603" y="76" font-size="11" fill="var(--arche-teal, #0f766e)">FP32 &lt; 1e-4 · BF16 &lt; 2e-2 passes</text>
+  </g>
+</svg>
+</figure>
 
-[\`compare_logits_to_hf\`](https://github.com/chaxus/arche/blob/main/arche/align_hf.py):
+### Binary-searching a mismatch
 
-\`\`\`python
-hf_logits = hf(ids).logits
-arche_logits, _ = arche(ids)
-max_abs = (arche_logits - hf_logits).abs().max()
-argmax_match = torch.equal(arche_logits.argmax(-1), hf_logits.argmax(-1))
-\`\`\`
-
-\`run_align_or_explain\` returns \`None\` when HF weights aren’t reachable—**skip ≠ broken lesson logic**.
-
-### When numbers disagree
-
-| Failure mode | Likely cause |
-| --- | --- |
-| Huge \`max_abs\` | Wrong map, RoPE theta, norm, or head layout |
-| Argmax mismatch | Same—plus dtype / device mismatch |
-| Skip | No login / gated / offline—fix env, not formulas |
-
-### Run the check
-
-| Step | Do |
-| --- | --- |
-| 1 | Login if needed; same model id as weights chapter |
-| 2 | float32 CPU compare for stability in the lab |
-| 3 | Short prompt (“The cat sat”) |
-| 4 | Assert within tolerance or print skip reason |
-
-### Check yourself
-
-| Must hold | With weights: argmax match; \`max_abs\` under lab tol |
-| Must hold | Without weights: explicit skip, not a fake pass |
-| Worth aiming for | Longer prompts / more positions in CI later |
-
-### If you fail or pass
-
-| Lever | Impact |
-| --- | --- |
-| Fail → revisit | Maps / RoPE / norms before “optimizing” |
-| Pass | Safe to move to align (SFT/DPO) and serve |
-| Engine CI | Same idea gates vLLM-class numeric regs |
-
-### This course
-
-\`\`\`bash
-huggingface-cli login
-python chapters/01-inference/ep21_hf_align.py
-\`\`\`
-
-Part 1 closes here. Part 2 steers the base next-token skill (SFT/DPO).
+Compare activations layer by layer: mismatch after embedding → BOS/token IDs; after layer-0 attention → RoPE \`rotate_half\` or GQA repeat dim; after layer-0 FFN → swapped \`gate_proj\`/\`up_proj\`; only at logits → missing final \`RMSNorm\` or wrong \`norm_eps\`.
 
 ## Run
 
 \`\`\`bash
-huggingface-cli login
 python chapters/01-inference/ep21_hf_align.py
 \`\`\`
 
 ## Fix
 
-No weights/login → skip means “can’t download,” not “your math is wrong.”
+- **BF16 diff of \`0.02\`**: normal for 7-bit mantissas across 16 layers; test in FP32 on CPU for \`1e-4\` verification.
 
 ## Next
 
-**SFT · DPO** (\`/sft-dpo/\`): align after the base next-token skill.
+**SFT · DPO** (\`/sft-dpo/\`): aligning a base next-token predictor into a helpful assistant.
 
 `,
   },
@@ -1619,69 +1282,45 @@ No weights/login → skip means “can’t download,” not “your math is wron
     id: 'kv-cache',
     ep: '12',
     title: 'KV cache',
-    summary: 'Prefill once; decode only appends new K/V.',
+    summary: 'Why naive decoding recomputes O(T²) K/V vectors, Prefill vs Decode, and Llama 3.2 1B\'s exact 32 KB/token KV cache math.',
     script: 'chapters/01-inference/ep12_kv_cache.py',
     partId: 'infer',
     estimatedMinutes: 15,
     demo: 'kv',
     markdown: `## Idea
 
-**KV cache** keeps each layer’s Keys and Values after prefill, then **appends** one new step at decode instead of recomputing the full past every token. A correct generate loop without cache recomputes attention over growing history on every step—fine for demos, unusable at product lengths. Production decoders all cache KV; GQA, MLA, and paging shrink what you store on top of that.
+Without caching, generating token 1,000 recomputes \`K\` and \`V\` for the first 999 tokens all over again (\`O(T²)\` work). **KV Caching** saves past \`K\` and \`V\` tensors per layer so each decode step computes only the single new token (\`T=1\`) and appends it, slashing complexity to \`O(T)\`.
 
-### Cache structure
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 124" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="Prefill vs Decode with KV cache">
+  <defs>
+    <marker id="kv-arr-en" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1l8 4-8 4z" fill="var(--ran-color-text-secondary, #555)" />
+    </marker>
+  </defs>
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="8" y="16" width="234" height="74" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="125" y="42" font-weight="600">Stage 1: Prefill</text>
+    <text x="125" y="64" font-size="11" fill="var(--ran-color-text-secondary, #666)">Process full prompt in parallel</text>
+    <text x="125" y="80" font-size="11" fill="var(--ran-color-text-secondary, #666)">Compute-bound · fills initial KV</text>
+    <path d="M242 53h28" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#kv-arr-en)" />
+    <rect x="274" y="16" width="234" height="74" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="391" y="42" font-weight="600">Stage 2: Decode</text>
+    <text x="391" y="64" font-size="11" fill="var(--ran-color-text-secondary, #666)">1 new token/step (T=1)</text>
+    <text x="391" y="80" font-size="11" fill="var(--arche-teal, #0f766e)">Append K/V · O(T²) → O(T)</text>
+    <path d="M508 53h28" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#kv-arr-en)" />
+    <rect x="540" y="16" width="190" height="74" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="635" y="42" font-weight="600">KV Cache Size</text>
+    <text x="635" y="64" font-size="11" fill="var(--ran-color-text-secondary, #666)">Llama 3.2 1B (BF16):</text>
+    <text x="635" y="80" font-size="11" fill="var(--ran-color-text-secondary, #666)">Only 32 KB / token</text>
+    <text x="370" y="114" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">Prefill is compute-bound; Decode is memory-bandwidth-bound</text>
+  </g>
+</svg>
+</figure>
 
-[\`KVCache\`](https://github.com/chaxus/arche/blob/main/arche/cache.py):
+### Exact VRAM math for Llama 3.2 1B
 
-\`\`\`python
-@dataclass
-class KVCache:
-    k: torch.Tensor  # (batch, kv_heads, seq, head_dim)
-    v: torch.Tensor
-
-    def append(self, k, v):
-        return KVCache(k=torch.cat([self.k, k], dim=-2), v=torch.cat([self.v, v], dim=-2))
-\`\`\`
-
-Attention ([\`CausalSelfAttention\`](https://github.com/chaxus/arche/blob/main/arche/attention.py)) RoPE-applies the new Q/K, merges into cache, then SDPA over **full** cached K/V.
-
-### Cost shape
-
-| Mode | Work per new token |
-| --- | --- |
-| No cache | Re-embed + full stack over all past ids |
-| With cache | One new position’s Q/K/V + attend to cache |
-| Memory | Grows with \`layers × n_kv × seq × dim\` |
-
-GQA already cut \`n_kv\`; paging (later) fights fragmentation across users.
-
-### Wire decode
-
-| Step | Do |
-| --- | --- |
-| 1 | One cache slot per layer |
-| 2 | Prefill: \`cache=None\`, write full prompt K/V |
-| 3 | Decode: pass cache + \`start_pos\`, append one step |
-| 4 | Never mix layers’ caches |
-
-### Check yourself
-
-| Must hold | Matches full recompute numerically (toy check) |
-| Must hold | No layer mixups; seq dim only grows |
-| Worth aiming for | Memory fits target context × batch |
-
-### Tuning memory
-
-| Lever | Impact |
-| --- | --- |
-| GQA / MLA / KV-quant | Smaller cache |
-| Paging | Multi-user packing |
-| No cache | Toy lengths only |
-
-### This course
-
-\`\`\`bash
-python chapters/01-inference/ep12_kv_cache.py
-\`\`\`
+\`2 (K,V) × 16 layers × 8 kv_heads × 64 head_dim × 2 bytes (BF16) = 32 KB/token\` (\`128 MB\` for 4K context—4× smaller thanks to GQA).
 
 ## Run
 
@@ -1689,9 +1328,13 @@ python chapters/01-inference/ep12_kv_cache.py
 python chapters/01-inference/ep12_kv_cache.py
 \`\`\`
 
+## Fix
+
+- **Forgot \`start_pos\` in RoPE during decode**: rotating every new token at position \`0\` corrupts attention immediately.
+
 ## Next
 
-**RoPE scaling** (\`/rope-scaling/\`).
+**RoPE scaling** (\`/rope-scaling/\`): stretching context windows far beyond pretraining length.
 
 `,
   },
@@ -1699,56 +1342,30 @@ python chapters/01-inference/ep12_kv_cache.py
     id: 'rope-scaling',
     ep: '13',
     title: 'RoPE scaling',
-    summary: 'Stretch long RoPE wavelengths for longer prompts.',
+    summary: 'Why 8K-trained models break at 32K, and how Llama 3\'s piecewise frequency scaling slows long-range bands without hurting local grammar.',
     script: 'chapters/01-inference/ep13_rope_scaling.py',
     partId: 'infer',
-    estimatedMinutes: 15,
+    estimatedMinutes: 14,
     markdown: `## Idea
 
-**RoPE scaling** adjusts rotary frequencies (Llama 3-style wavelength smoothing) so positions beyond the original training window stay usable. Short-context pretrain plus naive long indices makes rotations wrap badly and quality collapses far out. Long-context products need a **recipe extension**, not “just set max_seq bigger.” Match checkpoint \`theta\` and scale factors, optionally continue-train on long data, and eval both short and long.
+Extending an 8K-trained model to 32K or 128K pushes slow RoPE dimensions into unseen angles. **Llama 3 piecewise RoPE scaling** leaves high-frequency local dimensions untouched and divides only low-frequency long-range bands by \`scale_factor\` (\`32\` in Llama 3.2 1B).
 
-### Code hook
-
-[\`llama3_inv_freq\`](https://github.com/chaxus/arche/blob/main/arche/rope.py) / \`build_rope_cache(..., scale_factor=..., low_freq_factor=..., high_freq_factor=..., original_max_position=...)\`.
-
-When \`scale_factor == 1.0\`, plain RoPE. Otherwise wavelength bands are scaled/smoothed the HF Llama-3 way—**same math the 128k-class configs advertise**.
-
-### Length is not free
-
-| Illusion | Reality |
-| --- | --- |
-| Stretch indices only | High-freq bands misbehave |
-| Bigger window free | KV memory ↑ with length |
-| Scaling = long knowledge | Still need data / continued train for hard long tasks |
-
-### Apply the recipe
-
-| Step | Do |
-| --- | --- |
-| 1 | Read official rope scaling fields from the ckpt config |
-| 2 | Build cos/sin with those factors |
-| 3 | Keep short-context sanity checks |
-| 4 | Long-bench / needle tests before claiming 128k |
-
-### Check yourself
-
-| Must hold | Factors match the checkpoint |
-| Worth aiming for | Near context still stable; far context usable |
-| Worth aiming for | Long-bench acceptable for the product bar |
-
-### Whole-model impact
-
-| Lever | Impact |
-| --- | --- |
-| Wrong scaling | Breaks long (and maybe short) |
-| YaRN / NTK / … | Other open recipes—don’t mix under Llama weights |
-| Longer windows | Always pay in KV |
-
-### This course
-
-\`\`\`bash
-python chapters/01-inference/ep13_rope_scaling.py
-\`\`\`
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 120" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="Llama 3 piecewise RoPE frequency scaling">
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="10" y="16" width="224" height="74" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="122" y="42" font-weight="600">High freq (local syntax)</text>
+    <text x="122" y="66" font-size="11" fill="var(--ran-color-text-secondary, #666)">Untouched — keeps local precision</text>
+    <rect x="256" y="16" width="228" height="74" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="370" y="42" font-weight="600">Mid freq (transition)</text>
+    <text x="370" y="66" font-size="11" fill="var(--ran-color-text-secondary, #666)">Smooth linear blend</text>
+    <rect x="506" y="16" width="224" height="74" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="618" y="42" font-weight="600">Low freq (long range)</text>
+    <text x="618" y="66" font-size="11" fill="var(--arche-teal, #0f766e)">Divided by factor=32</text>
+    <text x="370" y="110" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">Llama 3.2 1B config: factor=32, low_freq=1, high_freq=4, orig_max=8192</text>
+  </g>
+</svg>
+</figure>
 
 ## Run
 
@@ -1756,9 +1373,13 @@ python chapters/01-inference/ep13_rope_scaling.py
 python chapters/01-inference/ep13_rope_scaling.py
 \`\`\`
 
+## Fix
+
+- **Logits drift on Llama 3.2**: make sure \`rope_scaling\` is enabled even for short prompts—its low-frequency table already differs from unscaled RoPE.
+
 ## Next
 
-**Device · INT8 · chat** (\`/device-quant-chat/\`).
+**Device · INT8 · Chat template** (\`/device-quant-chat/\`): accelerating on GPU/MPS, halving weight memory with INT8, and formatting chat turns.
 
 `,
   },
@@ -1766,73 +1387,48 @@ python chapters/01-inference/ep13_rope_scaling.py
     id: 'moe',
     ep: '14',
     title: 'MoE',
-    summary: 'Many experts; each token runs only top-k.',
+    summary: 'How 671B models run at 37B active compute: sparse top-K expert routing, shared experts, and load balancing.',
     script: 'chapters/01-inference/ep14_moe.py',
     partId: 'frontier',
-    estimatedMinutes: 15,
+    estimatedMinutes: 16,
     markdown: `## Idea
 
-**Mixture-of-Experts (MoE)** swaps the dense SwiGLU for many experts plus a router; each token only runs **top-k** of them. You get huge parameter capacity while per-token compute stays near the dense case. DeepSeek-V3’s open story is largely MoE for capacity and MLA for KV; Mixtral is another open MoE. This course stayed on dense Llama 3.2 first so you can read the FFN before the sparse map.
+In a dense model, every token multiplies every parameter. **Sparse MoE (Mixture of Experts)** replaces the giant SwiGLU block with many smaller experts plus a lightweight **Router** that activates **only the top-K experts per token** (e.g., 2 of 8 in Mixtral, or 8 of 256 + shared experts in DeepSeek-V3)—giving huge total capacity at a fraction of the FLOPs.
 
-Pick \`E\` and \`top_k\`, wire experts and a gate, add load-balance loss in serious training, and plan how experts land in checkpoints.
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 132" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="Sparse Mixture of Experts routing top-2 experts">
+  <defs>
+    <marker id="moe-arr-en" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1l8 4-8 4z" fill="var(--ran-color-text-secondary, #555)" />
+    </marker>
+  </defs>
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="8" y="36" width="110" height="52" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="63" y="60" font-weight="600">Token x</text>
+    <text x="63" y="78" font-size="11" fill="var(--ran-color-text-secondary, #666)">Single vector</text>
+    <path d="M118 62h28" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#moe-arr-en)" />
+    <rect x="150" y="36" width="144" height="52" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="222" y="59" font-weight="600">Router gate</text>
+    <text x="222" y="77" font-size="11" fill="var(--arche-teal, #0f766e)">Top-2: E1(0.65), E3(0.35)</text>
+    <path d="M294 52 L352 24" stroke="var(--arche-teal, #0f766e)" stroke-width="2" marker-end="url(#moe-arr-en)" />
+    <path d="M294 72 L352 96" stroke="var(--arche-teal, #0f766e)" stroke-width="2" marker-end="url(#moe-arr-en)" />
+    <rect x="356" y="8" width="150" height="30" rx="7" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 14%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="431" y="27" font-weight="600">Expert 1 (active ✓)</text>
+    <rect x="356" y="44" width="150" height="30" rx="7" fill="none" stroke="var(--ran-color-border, #ccc)" stroke-dasharray="4 3" />
+    <text x="431" y="63" fill="var(--ran-color-text-secondary, #888)">Expert 2 (idle)</text>
+    <rect x="356" y="80" width="150" height="30" rx="7" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 14%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="431" y="99" font-weight="600">Expert 3 (active ✓)</text>
+    <path d="M506 23 L564 54" stroke="var(--arche-teal, #0f766e)" stroke-width="1.8" marker-end="url(#moe-arr-en)" />
+    <path d="M506 95 L564 68" stroke="var(--arche-teal, #0f766e)" stroke-width="1.8" marker-end="url(#moe-arr-en)" />
+    <rect x="568" y="36" width="162" height="52" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="649" y="59" font-weight="600">Weighted sum</text>
+    <text x="649" y="77" font-size="11" fill="var(--ran-color-text-secondary, #666)">0.65·E1(x) + 0.35·E3(x)</text>
+    <text x="370" y="126" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">High total knowledge capacity with low per-token FLOPs</text>
+  </g>
+</svg>
+</figure>
 
-### Forward pass
-
-[\`MoESwiGLU\`](https://github.com/chaxus/arche/blob/main/arche/moe.py):
-
-\`\`\`python
-logits = self.gate(x)
-probs = F.softmax(logits, dim=-1)
-top_probs, top_idx = probs.topk(self.top_k, dim=-1)
-# weighted sum of selected SwiGLU experts
-\`\`\`
-
-The decoder spine stays the same; only the MLP slot changes.
-
-### Dense vs sparse
-
-| | Dense SwiGLU | MoE |
-| --- | --- | --- |
-| Params | One FFN | \`E\` × FFN |
-| Per-token FLOPs | Full FFN | ≈ \`top_k\` experts |
-| Failure mode | — | Expert collapse without balancing |
-
-### From zero
-
-| Step | Do |
-| --- | --- |
-| 1 | Keep attention / norms; swap MLP → MoE |
-| 2 | Choose \`E\`, \`top_k\` (e.g. Mixtral-like top-2) |
-| 3 | Add load-balance loss in serious training |
-| 4 | Plan expert-parallel / sharded loads |
-
-### Check yourself
-
-- Routes are valid; merge weights sum sanely.
-- Expert load stays roughly balanced; quality/capacity trade feels OK.
-- Checkpoint maps cover every expert.
-
-### Levers
-
-| Lever | Impact |
-| --- | --- |
-| More \`E\` / \`k\` | Capacity vs compute |
-| Balance loss | Fights collapse |
-| Expert parallel | Multi-GPU engineering cost |
-
-### Industry map
-
-| Line | Role |
-| --- | --- |
-| **DeepSeek-V3** | Large MoE + MLA (next) |
-| **Mixtral** | Top-2 SwiGLU experts |
-| **Llama 3.2 ~1B (course)** | Dense first |
-
-### This course
-
-\`\`\`bash
-python chapters/01-inference/ep14_moe.py
-\`\`\`
+To avoid **routing collapse** (every token piling onto one expert), MoE adds load-balancing loss (or dynamic bias) and often pairs routed experts with always-on **shared experts**.
 
 ## Run
 
@@ -1840,9 +1436,13 @@ python chapters/01-inference/ep14_moe.py
 python chapters/01-inference/ep14_moe.py
 \`\`\`
 
+## Fix
+
+- **Assuming MoE saves VRAM**: MoE saves *FLOPs*, not *memory*—all experts still reside in VRAM.
+
 ## Next
 
-**MLA** (\`/mla/\`): compress KV the DeepSeek way.
+**MLA** (\`/mla/\`): compressing KV cache 10×+ further via low-rank latent projections.
 
 `,
   },
@@ -1850,72 +1450,41 @@ python chapters/01-inference/ep14_moe.py
     id: 'mla',
     ep: '15',
     title: 'MLA',
-    summary: 'Cache a small latent instead of full K/V.',
+    summary: 'Compressing KV cache 10×+ beyond GQA: DeepSeek\'s Multi-Head Latent Attention with low-rank c_KV and decoupled RoPE.',
     script: 'chapters/01-inference/ep15_mla.py',
     partId: 'frontier',
-    estimatedMinutes: 18,
+    estimatedMinutes: 16,
     markdown: `## Idea
 
-**Multi-head Latent Attention (MLA)** compresses KV into low-rank **latents** plus a small RoPE stream, instead of caching full per-head K/V. After GQA, long-context cache can still explode; DeepSeek-V2/V3 push MLA here while Llama/Qwen dense mainlines stay on GQA. Read with MoE: capacity vs KV.
+Even with GQA, KV cache dominates memory at 128K context on 671B models. **MLA (Multi-Head Latent Attention)** projects \`x\` into one compact low-rank latent vector **\`c_KV\`** (e.g., 512 dims) and caches *only* \`c_KV\`—cutting KV cache 10–20×—while placing RoPE on a tiny decoupled side key so up-projection matrices can be algebraically absorbed into \`W_q\` at inference.
 
-This lesson is a **shape primer**, not a bit-exact DeepSeek port. Pick a latent rank, project, cache latent + RoPE key, expand when attending.
-
-### Cache shape
-
-[\`MLACache\` / \`MultiHeadLatentAttention\`](https://github.com/chaxus/arche/blob/main/arche/mla.py):
-
-\`\`\`python
-@dataclass
-class MLACache:
-    kv_latent: torch.Tensor  # (batch, seq, kv_lora_rank)
-    k_rope: torch.Tensor     # (batch, seq, rope_dim)
-\`\`\`
-
-When rank ≪ heads×dim, this is much smaller than full \`(batch, kv_heads, seq, head_dim)\` KV.
-
-### Versus GQA
-
-| | GQA (Llama path) | MLA (DeepSeek path) |
-| --- | --- | --- |
-| Store | Shared KV heads | Latent + tiny RoPE |
-| Goal | Cut heads | Cut rank further |
-| Swap cost | Architecture-level either way |
-
-### From zero
-
-| Step | Do |
-| --- | --- |
-| 1 | Choose \`kv_lora_rank\`, optional \`q_lora_rank\` |
-| 2 | Decouple RoPE dims from content latent |
-| 3 | Cache latents across decode steps |
-| 4 | Compare memory vs GQA at the same quality bar |
-
-### Check yourself
-
-- Shapes stay consistent; cache appends along seq.
-- Cache is smaller; quality near full KV for your product bar.
-- Don’t drop MLA under Llama GQA weights.
-
-### Levers
-
-| Lever | Impact |
-| --- | --- |
-| Smaller latent | Save memory / risk quality |
-| + paging | Same serve tricks as GQA stacks |
-| Mix under wrong weights | Silent wrong attention |
-
-### Industry map
-
-| Line | Attention / KV |
-| --- | --- |
-| **DeepSeek-V2 / V3** | MLA (+ MoE body) |
-| **Llama 3 / Qwen dense** | GQA mainline |
-
-### This course
-
-\`\`\`bash
-python chapters/01-inference/ep15_mla.py
-\`\`\`
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 124" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="Multi-Head Latent Attention KV compression">
+  <defs>
+    <marker id="mla-arr-en" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1l8 4-8 4z" fill="var(--ran-color-text-secondary, #555)" />
+    </marker>
+  </defs>
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="8" y="18" width="128" height="70" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="72" y="46" font-weight="600">Input x</text>
+    <text x="72" y="68" font-size="11" fill="var(--ran-color-text-secondary, #666)">7,168-D</text>
+    <path d="M136 53h26" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#mla-arr-en)" />
+    <rect x="166" y="18" width="212" height="70" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 14%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="272" y="46" font-weight="600">Compress → Latent c_KV</text>
+    <text x="272" y="68" font-size="11" fill="var(--arche-teal, #0f766e)">512-D · cache ONLY this (10× smaller)</text>
+    <path d="M378 53h26" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#mla-arr-en)" />
+    <rect x="408" y="18" width="146" height="70" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="481" y="46" font-weight="600">Up-project K / V</text>
+    <text x="481" y="68" font-size="11" fill="var(--ran-color-text-secondary, #666)">Absorb into W_q at infer</text>
+    <path d="M554 53h24" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#mla-arr-en)" />
+    <rect x="582" y="18" width="148" height="70" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="656" y="46" font-weight="600">Concat Decoupled RoPE</text>
+    <text x="656" y="68" font-size="11" fill="var(--ran-color-text-secondary, #666)">64-D position channel</text>
+    <text x="370" y="112" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">Matrix absorption folds W_uk into W_q so K never even needs to be materialized</text>
+  </g>
+</svg>
+</figure>
 
 ## Run
 
@@ -1923,72 +1492,52 @@ python chapters/01-inference/ep15_mla.py
 python chapters/01-inference/ep15_mla.py
 \`\`\`
 
+## Fix
+
+- **Caching expanded \`K/V\` instead of \`c_KV\`**: defeats the entire memory benefit of MLA.
+
 ## Next
 
-**Frontier checkpoints** (\`/frontier-ckpt/\`).
+**Frontier checkpoints** (\`/frontier-ckpt/\`): mapping Mixtral and DeepSeek MoE/MLA weight names cleanly.
 
 `,
   },
 {
     id: 'device-quant-chat',
     ep: '16',
-    title: 'Device · INT8 · chat',
-    summary: 'Pick device, shrink weights, format chat turns.',
+    title: 'Device · INT8 · Chat',
+    summary: 'Hand-worked symmetric INT8 quantization (2× smaller than FP16), CUDA/MPS placement, and Llama 3.2\'s chat template.',
     script: 'chapters/01-inference/ep16_device_quant_chat.py',
     partId: 'infer',
     estimatedMinutes: 15,
     demo: 'chat',
     markdown: `## Idea
 
-This chapter is shipping glue: **device** placement, a teaching **INT8** shrink, and **chat templates** that turn roles into token ids. A correct dense stack still fails users if it won’t run on their hardware, doesn’t fit memory, or formats chat wrong—these aren’t new layers, they’re the last mile. Probe device, optional quant recipe, apply **this model’s** template, then wire into generate and KV.
+Running smoothly on a laptop takes three practical steps: moving tensors to **CUDA / Apple MPS**, shrinking weights 2× with **symmetric per-channel INT8 quantization**, and wrapping prompts in the exact **chat template** the Instruct model was trained with.
 
-### Pieces in the repo
-
-| Piece | Role in repo |
-| --- | --- |
-| Device fallback | CPU/CUDA/MPS pick for demos |
-| INT8 toy | Teaching shrink—not GPTQ/AWQ/FP8 production |
-| Chat template | [\`apply_chat_template\` / \`encode_chat\`](https://github.com/chaxus/arche/blob/main/arche/chat.py) |
-
-Wrong template ⇒ model “ignores” system/user structure even with perfect weights.
-
-### Product constraints
-
-| Pressure | Response |
-| --- | --- |
-| No GPU | CPU path must work (slow OK for labs) |
-| VRAM tight | Quant / smaller dtype |
-| Multi-turn UX | Official chat template + specials |
-| Multi-backend | Engineering cost, not math |
-
-### Ship a demo
-
-| Step | Do |
-| --- | --- |
-| 1 | Probe available device |
-| 2 | Load weights in a runnable dtype |
-| 3 | Format messages with the **paired** template |
-| 4 | Generate with KV as usual |
-
-### Check yourself
-
-| Must hold | Fallback runs; template matches tokenizer/model |
-| Worth aiming for | Quant quality acceptable for the demo bar |
-| Worth aiming for | Roles render clearly in the prompt string/ids |
-
-### Beyond the toy path
-
-| Lever | Impact |
-| --- | --- |
-| Harder quant | Smaller/faster/riskier |
-| Wrong template | Junk dialogues |
-| Prod quant (GPTQ/AWQ/FP8) | Engine territory (vLLM/TGI/llama.cpp) |
-
-### This course
-
-\`\`\`bash
-python chapters/01-inference/ep16_device_quant_chat.py
-\`\`\`
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 120" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="Symmetric INT8 weight quantization">
+  <defs>
+    <marker id="q-arr-en" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1l8 4-8 4z" fill="var(--ran-color-text-secondary, #555)" />
+    </marker>
+  </defs>
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="8" y="16" width="166" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="91" y="44" font-weight="600">FP16 weights</text>
+    <text x="91" y="66" font-size="11" fill="var(--ran-color-text-secondary, #666)">[-0.50, 0.25, 1.00]</text>
+    <path d="M174 52h26" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#q-arr-en)" />
+    <rect x="204" y="16" width="224" height="72" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="316" y="44" font-weight="600">Quantize (scale = max/127)</text>
+    <text x="316" y="66" font-size="11" fill="var(--ran-color-text-secondary, #666)">int8: [-64, 32, 127] · s=0.00787</text>
+    <path d="M428 52h26" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#q-arr-en)" />
+    <rect x="458" y="16" width="272" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="594" y="44" font-weight="600">Dequantize (q × scale)</text>
+    <text x="594" y="66" font-size="11" fill="var(--ran-color-text-secondary, #666)">[-0.504, 0.252, 1.000] · 50% VRAM!</text>
+    <text x="370" y="110" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">Because Decode is memory-bandwidth-bound, halving weights nearly doubles speed</text>
+  </g>
+</svg>
+</figure>
 
 ## Run
 
@@ -1996,9 +1545,13 @@ python chapters/01-inference/ep16_device_quant_chat.py
 python chapters/01-inference/ep16_device_quant_chat.py
 \`\`\`
 
+## Fix
+
+- **Quantizing RMSNorm or Embedding**: leave norms in FP16/FP32 and quantize only large \`Linear\` layers.
+
 ## Next
 
-**Continuous batching** (\`/continuous-batching/\`).
+**Continuous batching** (\`/continuous-batching/\`): keeping GPU slots 100% full when serving concurrent users.
 
 `,
   },
@@ -2006,63 +1559,35 @@ python chapters/01-inference/ep16_device_quant_chat.py
     id: 'continuous-batching',
     ep: '17',
     title: 'Continuous batching',
-    summary: 'Many short jobs share one stepping loop.',
+    summary: 'Why static batches idle waiting for the longest reply, and how iteration-level scheduling multiplies serving throughput.',
     script: 'chapters/01-inference/ep17_continuous_batching.py',
     partId: 'infer',
-    estimatedMinutes: 15,
+    estimatedMinutes: 14,
     demo: 'batch',
     markdown: `## Idea
 
-**Continuous batching** is the serving **scheduler** shape: many users share decode steps; finished jobs retire and new ones admit mid-flight. A single-user generate loop wastes GPU when one sequence ends early. Engines like vLLM, TGI, and SGLang keep the device busy by stepping only **active** requests together. Active set → pad actives → sample → retire on EOS/max → repeat—the teaching scheduler is not a full paged-attention engine.
+In **static batching**, a 5-token reply sits idle waiting for a 500-token essay in the same batch to finish. **Continuous (iteration-level) batching** reschedules after *every* decode step: the moment Request A emits \`<EOS>\`, queued Request D steps straight into its slot.
 
-### Scheduler loop
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 132" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="Static vs Continuous batching timeline">
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="11.5" fill="var(--ran-color-text, #111)">
+    <text x="14" y="22" font-weight="600" fill="var(--ran-color-text-secondary, #555)">Static batching (slot 1 idles while slot 2 finishes):</text>
+    <rect x="14" y="30" width="160" height="24" rx="5" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="94" y="46" text-anchor="middle">Req A (short)</text>
+    <rect x="178" y="30" width="380" height="24" rx="5" fill="none" stroke="var(--ran-color-border, #ccc)" stroke-dasharray="4 3" />
+    <text x="368" y="46" text-anchor="middle" fill="var(--ran-color-text-secondary, #888)">Idle waiting for Req B...</text>
+    <text x="14" y="80" font-weight="600" fill="var(--arche-teal, #0f766e)">Continuous batching (Req D fills the slot immediately on the next step):</text>
+    <rect x="14" y="88" width="160" height="24" rx="5" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 14%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="94" y="104" text-anchor="middle">Req A (short)</text>
+    <rect x="178" y="88" width="210" height="24" rx="5" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 22%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="283" y="104" text-anchor="middle">Req D slots right in</text>
+    <rect x="392" y="88" width="330" height="24" rx="5" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 14%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="557" y="104" text-anchor="middle">Req E follows with zero bubble</text>
+  </g>
+</svg>
+</figure>
 
-[\`generate_continuous\`](https://github.com/chaxus/arche/blob/main/arche/batching.py):
-
-\`\`\`python
-while any(not item.done for item in live):
-    active = [item for item in live if not item.done]
-    # pad active rows → model(batch) → sample per row → retire finished
-\`\`\`
-
-Each request carries its own temperature / top-k / max tokens. No weight change—pure scheduling.
-
-### Throughput picture
-
-| Single loop | Continuous batch |
-| --- | --- |
-| One user owns the step | Many share a step |
-| Idle after short finish | Retire + admit keeps GPU full |
-| Simple | Needs careful KV layout in prod |
-
-### Build the toy scheduler
-
-| Step | Do |
-| --- | --- |
-| 1 | Represent each job (\`DecodeRequest\`) |
-| 2 | Each step: build tensor from **active only** |
-| 3 | Retire on EOS / length |
-| 4 | Later: paged KV so memory matches the schedule |
-
-### Check yourself
-
-| Must hold | Finished jobs stop; no cross-talk between rows |
-| Worth aiming for | Higher tokens/s on mixed-length traffic |
-| Worth aiming for | Steadier tail latency under load |
-
-### Serving ceiling
-
-| Lever | Impact |
-| --- | --- |
-| Better schedule | More throughput, same weights |
-| Coupled to KV layout | Prod needs paging / blocks |
-| Ignoring batching | Leaves GPU on the table |
-
-### This course
-
-\`\`\`bash
-python chapters/01-inference/ep17_continuous_batching.py
-\`\`\`
+Because Decode is bandwidth-bound on reading weights, running 16 active requests costs almost the same per step as running 1—yielding 5–10× higher throughput.
 
 ## Run
 
@@ -2070,9 +1595,13 @@ python chapters/01-inference/ep17_continuous_batching.py
 python chapters/01-inference/ep17_continuous_batching.py
 \`\`\`
 
+## Fix
+
+- **Shared \`start_pos\` across requests**: each active sequence in a continuous batch needs its own \`seq_len\` and KV slot.
+
 ## Next
 
-**Paged KV · CUDA Graph** (\`/paged-cuda-graph/\`).
+**Paged KV · CUDA Graph** (\`/paged-cuda-graph/\`): eliminating KV memory fragmentation and Python kernel-launch overhead.
 
 `,
   },
@@ -2080,68 +1609,46 @@ python chapters/01-inference/ep17_continuous_batching.py
     id: 'sft-dpo',
     ep: '19',
     title: 'SFT · DPO',
-    summary: 'Mask prompts for SFT; one preference step for DPO.',
+    summary: 'Why base models keep completing prompts instead of answering: prompt-masked SFT and preference-based DPO with a frozen reference.',
     script: 'chapters/02-training/ep19_sft_dpo.py',
     partId: 'train',
     estimatedMinutes: 18,
     demo: 'train',
     markdown: `## Idea
 
-**Alignment after pretrain**: SFT teaches the model to answer like your demos; DPO (and RLHF-family methods) nudge **chosen vs rejected** preferences without a full RL loop in this lesson. Next-token pretrain gives you a capable base LM—it does not by itself follow instructions or match product taste. Alignment steers an existing net; it does not invent the base skill. Flow: instruction data → mask-prompt SFT from a base ckpt → preference pairs → DPO → regression evals.
+A pretrained **Base Model** only knows how to continue text. **Post-training alignment** turns it into an assistant in two stages: **SFT** teaches it how to answer by masking prompt loss, and **DPO** nudges it toward preferred (\`chosen\`) over \`rejected\` replies while anchored to a frozen reference model.
 
-### SFT loss
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 124" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="Post-training alignment pipeline from Base to SFT to DPO">
+  <defs>
+    <marker id="sft-arr-en" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1l8 4-8 4z" fill="var(--ran-color-text-secondary, #555)" />
+    </marker>
+  </defs>
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="8" y="18" width="160" height="70" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="88" y="46" font-weight="600">Base Model</text>
+    <text x="88" y="68" font-size="11" fill="var(--ran-color-text-secondary, #666)">Knows facts, only completes</text>
+    <path d="M168 53h28" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#sft-arr-en)" />
+    <rect x="200" y="18" width="234" height="70" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="317" y="46" font-weight="600">1. SFT (Prompt-Masked)</text>
+    <text x="317" y="68" font-size="11" fill="var(--ran-color-text-secondary, #666)">Mask prompt (-100) · CE on reply</text>
+    <path d="M434 53h28" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#sft-arr-en)" />
+    <rect x="466" y="18" width="264" height="70" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="598" y="46" font-weight="600">2. DPO Preference Alignment</text>
+    <text x="598" y="68" font-size="11" fill="var(--ran-color-text-secondary, #666)">Boost chosen · suppress rejected · ref anchor</text>
+    <text x="370" y="112" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">Alignment steers existing knowledge; high-quality data beats blind training steps</text>
+  </g>
+</svg>
+</figure>
 
-[\`sft_loss\`](https://github.com/chaxus/arche/blob/main/arche/train/sft.py): same shift as pretrain, but **only response tokens** get CE:
+### 1. SFT: mask prompt tokens with \`-100\`
 
-\`\`\`python
-# shift_logits vs shift_labels as usual
-mask[i, start:] = True  # start ≈ prompt_len - 1
-return losses[mask].mean()
-\`\`\`
+[\`arche/train/sft.py\`](https://github.com/chaxus/arche/blob/main/arche/train/sft.py) computes cross-entropy **only on the assistant's reply**, masking user prompt positions with \`ignore_index = -100\` so the model learns how to respond instead of memorizing user questions.
 
-Prompt tokens are context, not supervised targets—otherwise the model “learns to rewrite the user.”
+### 2. DPO: preference pairs + frozen reference anchor
 
-### DPO sketch
-
-[\`dpo_loss\`](https://github.com/chaxus/arche/blob/main/arche/train/dpo.py): policy vs frozen **reference**; prefer chosen completion over rejected (β-scaled).
-
-| Stage | Data | Objective |
-| --- | --- | --- |
-| **SFT** | prompt → good reply | CE on reply span |
-| **DPO** | prompt + chosen/rejected | Prefer chosen logprob margin vs ref |
-| **RLHF** (map only) | reward model + PPO-like | Not coded here |
-
-### Order and risks
-
-| Choice | Why it matters |
-| --- | --- |
-| After pretrain | Need a next-token-capable base |
-| Mask prompts | Don’t burn loss on user text |
-| Ref model in DPO | Anchor so policy doesn’t drift unbound |
-| Data > blind steps | Bad demos teach bad habits |
-
-Over-align can dull base capability; often paired with new specials / chat templates.
-
-### Run a toy training step
-
-| Step | Do |
-| --- | --- |
-| 1 | Start from base (or instruct) checkpoint |
-| 2 | Build prompt/response ids + \`prompt_lens\` |
-| 3 | \`train_sft_step\` / \`train_dpo_step\` toys |
-| 4 | Eval following + regressions before ship |
-
-### Check yourself
-
-| Must hold | Correct masks/shapes; ref frozen in DPO |
-| Worth aiming for | Better following / safety; limited capability loss |
-| Worth aiming for | Template + tokenizer stay paired |
-
-### This course
-
-\`\`\`bash
-python chapters/02-training/ep19_sft_dpo.py
-\`\`\`
+Given \`(prompt, chosen, rejected)\`, [\`arche/train/dpo.py\`](https://github.com/chaxus/arche/blob/main/arche/train/dpo.py) widens the log-probability margin of \`chosen\` over \`rejected\` relative to a **frozen \`reference\` copy** (scaled by \`β\`), preventing the policy from drifting into gibberish.
 
 ## Run
 
@@ -2149,9 +1656,14 @@ python chapters/02-training/ep19_sft_dpo.py
 python chapters/02-training/ep19_sft_dpo.py
 \`\`\`
 
+## Fix
+
+- **Model gets dumber after SFT**: learning rate too high (use 5–10× lower LR than pretraining) or noisy demos.
+- **Policy collapses in DPO**: make sure \`reference\` runs under \`torch.no_grad()\` and stays frozen.
+
 ## Next
 
-**Case study: TXT heading & segmentation model** (\`/case-txt-toc/\`): apply model training to a real messy-text engineering problem.
+**Case study: TXT heading & segmentation model** (\`/case-txt-toc/\`): applying model training to a real messy-text engineering problem.
 
 `,
   },
@@ -2326,56 +1838,34 @@ python chapters/02-training/ep19b_txt_toc_classifier.py --file path/to/your_book
     id: 'frontier-ckpt',
     ep: '20',
     title: 'Frontier checkpoints',
-    summary: 'Save/load MoE & MLA; map Mixtral expert keys.',
+    summary: 'Mapping real-world MoE/MLA weight names (such as Mixtral w1/w2/w3) with strict round-trip verification.',
     script: 'chapters/02-training/ep20_frontier_ckpt.py',
     partId: 'frontier',
-    estimatedMinutes: 15,
+    estimatedMinutes: 14,
     markdown: `## Idea
 
-Frontier MoE/MLA only helps if you can speak their **checkpoint names and shapes**—save and load with a key map, including Mixtral-like \`w1/w2/w3\` expert tensors. Structure on paper is useless if tensors won’t round-trip; a bad map leaves silent random experts.
+Open frontier labs use different naming schemes for experts (Mixtral uses \`w1/w2/w3\`; Qwen/DeepSeek use \`gate_proj/down_proj/up_proj\`). A clean, strict **key remapper** ensures every expert weight lands in the right slot—failing loudly on any missing key rather than leaving random experts behind.
 
-Map open names into your modules, use [\`save_checkpoint\` / \`load_checkpoint\`](https://github.com/chaxus/arche/blob/main/arche/checkpoint.py), and fail loudly on missing keys.
-
-### Round-trip
-
-Teaching ckpts write state + meta, reload into a matching module graph, and assert alignment. Every expert key must be present—partial MoE loads can “run” while one expert is noise.
-
-### Naming debt
-
-| Risk | Effect |
-| --- | --- |
-| HF vs local name drift | Missing keys / wrong slots |
-| Expert index off-by-one | One dead expert forever |
-| Strict=False abuse | Hides map bugs |
-
-### From zero
-
-| Step | Do |
-| --- | --- |
-| 1 | List open hub key patterns (Mixtral / DeepSeek docs) |
-| 2 | Build an explicit map into your modules |
-| 3 | Round-trip a tiny synthetic ckpt first |
-| 4 | Only then touch multi-GB downloads |
-
-### Check yourself
-
-- Round-trip \`allclose\`; no missing experts.
-- Unexpected keys fail or are explicitly ignored.
-- Hooks are ready for real hubs.
-
-### Levers
-
-| Lever | Impact |
-| --- | --- |
-| Consistent naming | Cuts converter debt |
-| Bad maps | Silent quality holes |
-| Converters as standard | Same story as dense HF maps |
-
-### This course
-
-\`\`\`bash
-python chapters/02-training/ep20_frontier_ckpt.py
-\`\`\`
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 116" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="Mixtral to arche expert key mapping">
+  <defs>
+    <marker id="fc-arr-en" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1l8 4-8 4z" fill="var(--ran-color-text-secondary, #555)" />
+    </marker>
+  </defs>
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="10" y="16" width="286" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="153" y="42" font-weight="600">Mixtral checkpoint keys</text>
+    <text x="153" y="66" font-size="11" fill="var(--ran-color-text-secondary, #666)">...experts.{e}.{w1, w2, w3}.weight</text>
+    <path d="M296 52h52" stroke="var(--arche-teal, #0f766e)" stroke-width="1.8" marker-end="url(#fc-arr-en)" />
+    <text x="322" y="42" font-size="11" fill="var(--arche-teal, #0f766e)">remap</text>
+    <rect x="352" y="16" width="378" height="72" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="541" y="42" font-weight="600">arche unified keys (strict=True)</text>
+    <text x="541" y="66" font-size="11" fill="var(--ran-color-text-secondary, #666)">w1→gate_proj · w2→down_proj · w3→up_proj</text>
+    <text x="370" y="108" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">Always fail loudly on missing keys—never leave silent random experts</text>
+  </g>
+</svg>
+</figure>
 
 ## Run
 
@@ -2383,9 +1873,13 @@ python chapters/02-training/ep20_frontier_ckpt.py
 python chapters/02-training/ep20_frontier_ckpt.py
 \`\`\`
 
+## Fix
+
+- **Swapping \`w1\` and \`w3\`**: in Mixtral, \`w1\` is \`gate_proj\` (SiLU), \`w2\` is \`down_proj\`, and \`w3\` is \`up_proj\`.
+
 ## Next
 
-**Sharded MoE / MLA** (\`/sharded-frontier/\`).
+**Sharded MoE / MLA** (\`/sharded-frontier/\`): streaming multi-hundred-GB weights via \`index.json\`.
 
 `,
   },
@@ -2393,65 +1887,37 @@ python chapters/02-training/ep20_frontier_ckpt.py
     id: 'sharded-frontier',
     ep: '22',
     title: 'Sharded MoE / MLA',
-    summary: 'index.json + shards → reload MoE/MLA.',
+    summary: 'Loading 100GB+ frontier weights without blowing up RAM: model.safetensors.index.json and streaming shard loading.',
     script: 'chapters/02-training/ep22_sharded_frontier.py',
     partId: 'frontier',
-    estimatedMinutes: 15,
+    estimatedMinutes: 14,
     markdown: `## Idea
 
-Open frontier weights usually arrive as **\`index.json\` + shards**, not one file. If you can’t assemble shards, you can’t load Llama/Qwen/DeepSeek/Mixtral-class hubs; bad concat silently corrupts tensors.
+Frontier checkpoints (70B–671B) span hundreds of gigabytes—too large for one file or one RAM copy. Labs split them into ~5 GB \`.safetensors\` shards indexed by **\`model.safetensors.index.json\`** (\`weight_map\`), letting loaders stream one shard at a time directly into target layers.
 
-Use an HF-style index, partition keys, write shard files, and aggregate on load—toy size, same protocol.
-
-### API
-
-[\`write_sharded_state\` / \`load_sharded_state\`](https://github.com/chaxus/arche/blob/main/arche/shards.py):
-
-\`\`\`python
-write_sharded_state(directory, state_dict, shard_size=...)
-state = load_sharded_state(directory)  # rebuild full dict via index
-\`\`\`
-
-Synthetic pack/unpack plus \`allclose\` teaches the protocol **without** multi-tens-of-GB downloads.
-
-### Why hubs shard
-
-| Single file | Sharded |
-| --- | --- |
-| Simple demos | Hub default for big models |
-| One download stream | Parallel shard fetch |
-| Peak RAM = full model | Still careful—assemble wisely |
-
-### From zero
-
-| Step | Do |
-| --- | --- |
-| 1 | Emit index mapping tensor name → shard file |
-| 2 | Split by size/count policy |
-| 3 | Load: read index, pull only needed shards |
-| 4 | Fail clearly on missing pieces |
-
-### Check yourself
-
-- Index matches shards; reload aligns.
-- Missing shard/key errors are loud.
-- Shard policy balances download vs peak RAM.
-
-### Levers
-
-| Lever | Impact |
-| --- | --- |
-| Shard policy | Parallelism and memory peaks |
-| Bad concat | Silent bad weights |
-| safetensors + index | Industry dominant pair |
-
-### This course
-
-\`\`\`bash
-python chapters/02-training/ep22_sharded_frontier.py
-\`\`\`
-
-Path complete—revisit weak chapters, or re-run HF align with weights.
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 120" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="Sharded safetensors loading via index.json">
+  <defs>
+    <marker id="sh-arr-en" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1l8 4-8 4z" fill="var(--ran-color-text-secondary, #555)" />
+    </marker>
+  </defs>
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="8" y="18" width="212" height="70" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="114" y="45" font-weight="600">index.json (weight_map)</text>
+    <text x="114" y="67" font-size="11" fill="var(--ran-color-text-secondary, #666)">tensor name → shard file</text>
+    <path d="M220 53h28" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#sh-arr-en)" />
+    <rect x="252" y="18" width="212" height="70" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="358" y="45" font-weight="600">Stream shard by shard</text>
+    <text x="358" y="67" font-size="11" fill="var(--ran-color-text-secondary, #666)">00001..00064.safetensors</text>
+    <path d="M464 53h28" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#sh-arr-en)" />
+    <rect x="496" y="18" width="234" height="70" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="613" y="45" font-weight="600">Copy into target layer</text>
+    <text x="613" y="67" font-size="11" fill="var(--ran-color-text-secondary, #666)">Release immediately · low RAM</text>
+    <text x="370" y="110" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">You have completed the full arche path from first principles to frontier MoE/MLA!</text>
+  </g>
+</svg>
+</figure>
 
 ## Run
 
@@ -2459,71 +1925,51 @@ Path complete—revisit weak chapters, or re-run HF align with weights.
 python chapters/02-training/ep22_sharded_frontier.py
 \`\`\`
 
+## Fix
+
+- **Merging all shards into one giant dict first**: doubles peak host RAM; stream one shard at a time and release handles immediately.
+
 ## Next
 
-Path complete—revisit weak chapters, or re-run HF align with weights.
+**Home** (\`/\`): congratulations on finishing \`arche\`! Pick a real dataset (like Chapter \`19b\`) and train your first specialist model.
 
 `,
   },
 {
     id: 'paged-cuda-graph',
     ep: '23',
-    title: 'Paged KV · CUDA graphs',
-    summary: 'Block-table KV pool and fixed-shape CUDA graphs.',
+    title: 'Paged KV · CUDA Graph',
+    summary: 'Borrowing OS virtual-memory paging to eliminate KV fragmentation, and using CUDA Graphs to erase Python launch overhead.',
     script: 'chapters/01-inference/ep23_paged_cuda_graph.py',
     partId: 'infer',
-    estimatedMinutes: 18,
+    estimatedMinutes: 16,
     markdown: `## Idea
 
-Two serving accelerators share this lesson: **paged KV** (block table + shared page pool) fights memory fragmentation, and **CUDA Graph** captures a fixed-shape decode step to cut launch overhead. Continuous batching without paging wastes VRAM on ragged lengths; eager CUDA launches tax every tiny decode. Together they point at vLLM-class engines—here you get a teaching stand-in, not a drop-in replacement. Logical KV → alloc/free pages via block table → \`gather_kv\` for attention; optionally capture graphs when decode shapes stay stable.
+Pre-allocating contiguous max-length KV buffers wastes over 60% of GPU memory. Modern serving engines (vLLM, SGLang) pair **PagedAttention** (fixed 16-token physical KV blocks mapped via a lightweight block table, slashing fragmentation below 4% and enabling prefix sharing) with **CUDA Graphs** (recording a fixed-shape decode step once and replaying it in microseconds without Python overhead).
 
-### Paged KV
-
-[\`PagedKVPool\` / \`BlockTable\` / \`gather_kv\`](https://github.com/chaxus/arche/blob/main/arche/paged_kv.py):
-
-\`\`\`python
-# append one step into the next slot; alloc a new page when a page fills
-append_kv(pool, table, k, v)
-# materialize contiguous KVCache for SDPA
-cache = gather_kv(pool, table)
-\`\`\`
-
-Physical pages are shared; each sequence owns a list of page ids.
-
-### CUDA Graph (optional)
-
-[\`capture_module_step\` / \`generate_with_optional_graph\`](https://github.com/chaxus/arche/blob/main/arche/cuda_graphs.py): capture a module step when CUDA is available; replay instead of re-launching. Needs **stable shapes**—why engines care about batching policy.
-
-### Toward real engines
-
-| Piece | Pain it hits |
-| --- | --- |
-| Paging | Fragmentation + multi-user packing |
-| Graphs | Per-step CPU launch overhead |
-| Neither changes weights | Raises the serving ceiling only |
-
-### Wire it up
-
-| Step | Do |
-| --- | --- |
-| 1 | Continuous batch mental model first |
-| 2 | Pool + per-seq block table |
-| 3 | Gather before attention (teaching path) |
-| 4 | Optional graph on decode when shapes freeze |
-
-### Check yourself
-
-| Must hold | Gather matches logical cache; tables in-bounds |
-| Worth aiming for | Less fragmentation / launch tax; higher throughput |
-| Worth aiming for | Clear skip when no CUDA |
-
-### This course
-
-\`\`\`bash
-python chapters/01-inference/ep23_paged_cuda_graph.py
-\`\`\`
-
-Part 3 ends; Part 4 maps MoE/MLA frontier structures.
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 124" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="Paged KV cache logical blocks mapped to physical GPU memory pool">
+  <defs>
+    <marker id="pg-arr-en" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1l8 4-8 4z" fill="var(--ran-color-text-secondary, #555)" />
+    </marker>
+  </defs>
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="8" y="18" width="184" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="100" y="44" font-weight="600">Logical blocks</text>
+    <text x="100" y="68" font-size="11" fill="var(--ran-color-text-secondary, #666)">[B0 (16 tok)] [B1 (16 tok)]</text>
+    <path d="M192 54h28" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#pg-arr-en)" />
+    <rect x="224" y="18" width="184" height="72" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="316" y="44" font-weight="600">Block Table</text>
+    <text x="316" y="68" font-size="11" fill="var(--arche-teal, #0f766e)">B0 → Phys #7 · B1 → #2</text>
+    <path d="M408 54h28" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#pg-arr-en)" />
+    <rect x="440" y="18" width="290" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="585" y="44" font-weight="600">Physical GPU Pool (non-contiguous)</text>
+    <text x="585" y="68" font-size="11" fill="var(--ran-color-text-secondary, #666)">[#0] [#1] [#2:B1] ... [#7:B0] alloc on demand</text>
+    <text x="370" y="112" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">OS virtual-memory paging for KV cache: &lt;4% waste + instant prefix sharing</text>
+  </g>
+</svg>
+</figure>
 
 ## Run
 
@@ -2531,9 +1977,13 @@ Part 3 ends; Part 4 maps MoE/MLA frontier structures.
 python chapters/01-inference/ep23_paged_cuda_graph.py
 \`\`\`
 
+## Fix
+
+- **Dynamic shapes or \`.item()\` inside CUDA Graph capture**: capture requires static buffers padded to fixed bucket sizes (\`1, 2, 4, 8\`).
+
 ## Next
 
-**MoE** (\`/moe/\`): frontier capacity via sparse experts.
+**MoE** (\`/moe/\`): entering Part 4 (Frontier Map) to unpack Mixture-of-Experts and Multi-Head Latent Attention.
 
 `,
   },

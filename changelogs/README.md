@@ -4,6 +4,7 @@ Process notes for `chaxus/arche` (source of [arche.chaxus.com](https://arche.cha
 
 | Date | Entry | Summary |
 | --- | --- | --- |
+| 2026-12-13 | [overhaul-all-remaining-chapters](2026-12-13-overhaul-all-remaining-chapters.md) | Overhaul all 24 remaining chapters (`03`–`23`) in CN & EN with zero-background intuition, hand-worked numeric traces, theme-aware inline SVG diagrams (27/27 chapters), and troubleshooting |
 | 2026-12-13 | [rewrite-ch02-tokenizer](2026-12-13-rewrite-ch02-tokenizer.md) | Overhaul Chapter `02` (`tokenizer`) in CN & EN with char/word/BPE comparison, hand-worked `"aaabdaaabac"` BPE merge trace, UTF-8 3-byte CJK intuition, `"strawberry"` quirk, and theme-aware inline SVG diagram |
 | 2026-12-13 | [case-txt-toc-classifier](2026-12-13-case-txt-toc-classifier.md) | Add bilingual Chapter `19b` (`case-txt-toc`) and runnable `ep19b_txt_toc_classifier.py` demonstrating when to train a specialist model and how to segment rule-less TXT files into `startIndex/endIndex` JSON articles using a tiny multi-line Transformer encoder |
 | 2026-12-12 | [docs-why-llama32-1b](2026-12-12-docs-why-llama32-1b.md) | Enrich "Why Llama 3.2 ~1B" rationale across `README.md`, `start-welcome` (`00a`), and `overview`, and expand `start-llm-idea` (`00b`) with Tool Calling/MCP, small specialist models, and the 6-family industry AI model map (`en` + `zh-CN`) |
