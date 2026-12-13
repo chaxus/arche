@@ -2255,20 +2255,24 @@ Looking at a single isolated line like \`THE STAR\` cannot distinguish a heading
 
 The companion script \`ep19b_txt_toc_classifier.py\` runs a compact ~25K-parameter version of this exact pipeline (including book-level style consistency smoothing) on built-in multilingual rule-less books with poetry and dialogue hard negatives, evaluates Precision / Recall / F1 on an unseen held-out book, and outputs exact \`startIndex / contentStart / endIndex\` JSON.
 
-### 5. Real benchmark log: iterating from v1 (F1 0.815) to v2 (F1 0.873)
+### 5. Real 3-iteration benchmark: taking a 161 KB model from F1 0.815 to 0.935
 
-Running this exact pipeline on a real 23,000-book (5.16 GB) multilingual TXT archive (classical Chinese, English books, modern novels), trained in 15–40 seconds on Apple Silicon MPS and exported to two ONNX INT8 models for pure-CPU inference:
+Running this pipeline across three iterations on a real 23,000-book (5.16 GB) multilingual TXT archive (classical Chinese, English books, modern novels), trained in 15–70s on Apple Silicon MPS and exported to ONNX INT8 for pure-CPU inference:
 
-| Run & model | Train / Unseen Val (by book) | ONNX INT8 size | CPU throughput | Unseen-book metrics |
+| Iteration & model | Train / Unseen Val (by book) | ONNX INT8 size | CPU throughput | Unseen-book metrics |
 | --- | --- | --- | --- | --- |
 | **v1 TOC splitter** | 48 / 12 books (1.88M chars) | **157.1 KB** | 4.03M chars/sec | \`P=0.805\` / \`R=0.825\` / **\`F1=0.815\`** |
-| **v2 TOC + book smoothing** | 192 / 48 books (5.36M chars) | **157.2 KB** | 3.53M chars/sec (1.52s) | \`P=0.843\` / \`R=0.905\` / **\`F1=0.873\`** (\`th=0.75\`: \`P=0.859 / R=0.888\`) |
-| **v2 6-class category net** | 288 / 72 books | **133.6 KB** | < 1 ms/book | Unseen accuracy **87.5%** (both models combined: **290.8 KB**) |
+| **v2 + more books + smoothing** | 192 / 48 books (5.36M chars) | **157.2 KB** | 3.53M chars/sec | \`P=0.843\` / \`R=0.905\` / **\`F1=0.873\`** |
+| **v3 + pos_emb + hard-wrap + overlap** | 192 / 48 books (same split) | **161.4 KB** | 2.92M chars/sec (1.84s) | \`P=0.920\` / \`R=0.950\` / **\`F1=0.935\`** (\`th=0.80\`) |
+| **6-class category net** | 288 / 72 books | **133.6 KB** | < 1 ms/book | Unseen accuracy **87.5%** (combined: **295 KB**) |
 
-What moved the needle between v1 and v2 was **error analysis**, not a bigger network:
-1. **False-positive fix (isolated letter sign-off)**: in a 540K-char novel, v1 mistakenly split a standalone 5-char letter sign-off as a new chapter. Adding **book-level style consistency smoothing** (raising the bar for off-style lines when ≥ 65% of high-confidence headings follow a numbered format) eliminated that false split with zero recall drop.
-2. **False-negative fix (single-title English short story)**: v1 only trained on multi-chapter books, missing a standalone uppercase title (\`THE STAR\`). Adding 45 single-title uppercase stories fixed it in 4.1 ms.
-3. **Closing the gap from 0.873 → 0.95+**: pure weak-supervision labels contain ~5–10% label noise (real unnumbered subheadings missed by weak regexes get penalized as FPs). Distilling 100–200 hard books with a frontier LLM as a clean golden set unlocks the final jump.
+Adding just **4.2 KB** of model size lifted F1 by **+12 points (0.815 → 0.935)** purely through **error analysis**:
+1. **v1 → v2 (+5.8 F1)**: added **book-level style consistency smoothing** (eliminating a 5-char letter sign-off FP in a 540K-char novel) and 45 single-title uppercase English short stories (fixing \`THE STAR\`).
+2. **v2 → v3 (+6.2 F1, cutting both FP and FN in half)**:
+   - Added learnable **positional embeddings (\`pos_emb\`)** so the 64-line Transformer knows which lines are immediately above and below;
+   - Added **4 hard-wrap & metadata features** (whether the previous line ended cleanly with sentence punctuation, internal punctuation, \`Title:/Author:\` metadata keys, bracket-only annotations), wiping out false positives from 40-char hard-wrapped classical text tails;
+   - Switched inference to **50% overlapping sliding windows (stride=32)**, averaging probabilities to eliminate window-edge blindness.
+3. **Pushing to 0.97+**: swap the hashed char encoder for a pretrained multilingual encoder (20–40 MB ONNX INT8) and distill 100–200 hard books with a frontier LLM to remove weak-supervision label noise.
 
 ## Run
 

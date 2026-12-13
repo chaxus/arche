@@ -233,6 +233,8 @@ class TinyContextHeadingNet(nn.Module):
     def __init__(self, in_dim: int = 10, d_model: int = 32, nhead: int = 4, num_layers: int = 2):
         super().__init__()
         self.proj = nn.Linear(in_dim, d_model)
+        # Translation-invariant local positional context (sees i-1, i, i+1 without memorizing line indices)
+        self.local_conv = nn.Conv1d(d_model, d_model, kernel_size=3, padding=1)
         enc_layer = nn.TransformerEncoderLayer(
             d_model=d_model,
             nhead=nhead,
@@ -246,6 +248,7 @@ class TinyContextHeadingNet(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # x: (B, num_lines, in_dim) -> logits: (B, num_lines, 2)
         h = self.proj(x)
+        h = h + self.local_conv(h.transpose(1, 2)).transpose(1, 2)
         h = self.encoder(h)
         return self.head(h)
 
