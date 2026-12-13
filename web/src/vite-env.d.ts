@@ -9,3 +9,7 @@ declare module 'virtual:arche-compiled' {
   const compiled: CompiledMap;
   export default compiled;
 }
+declare module 'virtual:arche-sources' {
+  const sources: Record<string, string[]>;
+  export default sources;
+}

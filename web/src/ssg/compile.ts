@@ -1,6 +1,7 @@
 import {
   createStaticMarkdown,
   renderMathToHtml,
+  type StaticMarkdownRenderer,
   type StaticTocEntry,
 } from 'ranui/markdown-static';
 import { escapeHtml } from 'ranui/builder';
@@ -30,12 +31,27 @@ export type SsgPage = {
 
 export type CompiledSite = {
   compiled: CompiledMap;
+  sources: Record<string, string[]>;
   pages: SsgPage[];
   siteFiles: Record<string, string>;
 };
 
+function highlightPythonLines(md: StaticMarkdownRenderer, code: string): string[] {
+  const trimmed = code.replace(/\n$/, '');
+  const html = md.render(`\`\`\`python\n${trimmed}\n\`\`\``).html;
+  const codeMatch = html.match(/<code[^>]*>([\s\S]*?)<\/code>/);
+  if (!codeMatch) return trimmed.split('\n').map((l) => escapeHtml(l || ' '));
+  const lines: string[] = [];
+  const lineRe = /<span class="line">([\s\S]*?)<\/span>(?=\n|$)/g;
+  let m: RegExpExecArray | null;
+  while ((m = lineRe.exec(codeMatch[1]!))) {
+    lines.push(m[1] || ' ');
+  }
+  return lines.length > 0 ? lines : trimmed.split('\n').map((l) => escapeHtml(l || ' '));
+}
+
 const GA_MEASUREMENT_ID = 'G-0MPS5WH1C0';
-const STATIC_LANGS = ['python', 'shell', 'bash', 'json', 'ts', 'js', 'markdown'] as const;
+const STATIC_LANGS = ['python', 'shell', 'bash', 'powershell', 'json', 'ts', 'js', 'markdown'] as const;
 
 function splitLessonMarkdown(md: string): { body: string; fix: string } {
   const heading = md.match(/^##\s+(Fix|翻车)\s*$/m);
@@ -278,7 +294,7 @@ function renderMetaJson(localeChapters: Map<LocaleId, Chapter[]>): string {
 
 let cachedPromise: Promise<CompiledSite> | null = null;
 
-export function compileSite(): Promise<CompiledSite> {
+export function compileSite(rawSources: Record<string, string> = {}): Promise<CompiledSite> {
   if (cachedPromise) return cachedPromise;
   cachedPromise = (async () => {
     const md = await createStaticMarkdown({
@@ -375,7 +391,13 @@ export function compileSite(): Promise<CompiledSite> {
     siteFiles['llms-full.txt'] = renderLlmsFull(localeChapters);
     siteFiles['meta.json'] = renderMetaJson(localeChapters);
 
-    return { compiled, pages, siteFiles };
+    // Pre-highlight all arche/ and chapters/ Python files once with Shiki dual-theme.
+    const sources: Record<string, string[]> = {};
+    for (const [rel, raw] of Object.entries(rawSources)) {
+      sources[rel] = highlightPythonLines(md, raw);
+    }
+
+    return { compiled, sources, pages, siteFiles };
   })();
   return cachedPromise;
 }

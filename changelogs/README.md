@@ -4,4 +4,5 @@ Process notes for `chaxus/arche` (source of [arche.chaxus.com](https://arche.cha
 
 | Date | Entry | Summary |
 | --- | --- | --- |
+| 2026-12-12 | [docs-why-llama32-1b](2026-12-12-docs-why-llama32-1b.md) | Enrich "Why Llama 3.2 ~1B" rationale across `README.md`, `start-welcome` (`00a`), and `overview`, and expand `start-llm-idea` (`00b`) with Tool Calling/MCP, small specialist models, and the 6-family industry AI model map (`en` + `zh-CN`) |
 | 2026-12-12 | [ui-ran-stack-and-ssg](2026-12-12-ui-ran-stack-and-ssg.md) | Redesign reading layout (adaptive reading/split/focus modes + TOC), upgrade `ranui@1.0.1` / `@alixex/ranview@0.2.6` / `ranuts@0.5.8`, migrate all views to `ranview` + `ranui` + `ranuts` + `locale/*.json`, and replace regex `prerender.mjs` with Vite SSG + `ranui/markdown-static` + `verify-dist.mjs` |
