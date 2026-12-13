@@ -2143,7 +2143,135 @@ python chapters/02-training/ep19_sft_dpo.py
 
 ## Next
 
-**KV cache** (\`/kv-cache/\`): make decode affordable before serving.
+**Case study: TXT heading & segmentation model** (\`/case-txt-toc/\`): apply model training to a real messy-text engineering problem.
+
+`,
+  },
+{
+    id: 'case-txt-toc',
+    ep: '19b',
+    title: 'Case: TXT Splitter Model',
+    summary: 'When should you train a model? Train a tiny context-aware encoder to split rule-less TXT books into startIndex/endIndex JSON articles.',
+    script: 'chapters/02-training/ep19b_txt_toc_classifier.py',
+    partId: 'train',
+    estimatedMinutes: 20,
+    markdown: `## Idea
+
+After pretraining and SFT, the most practical question is: **beyond text completion and chat, what real engineering problems actually justify training a model?** This chapter walks through a concrete case where regex fails and calling a cloud LLM is too expensive—**splitting tens of thousands of multilingual, rule-less plain-text (.txt) books into structured JSON articles with exact \`startIndex\` / \`endIndex\` offsets for classification**.
+
+### 1. Decision ladder: when should you train your own model?
+
+Follow the four-step engineering ladder before touching a GPU:
+
+| Tier | Best fit | Examples | Train a custom model? |
+| --- | --- | --- | --- |
+| **1. Deterministic rules** | Finite, exact patterns | JSON/CSV parsing, tax rules, structured logs | **No** — plain code is faster and exact |
+| **2. Cloud LLM API + Prompt** | Small volume (dozens–thousands), shifting specs, open generation | Weekly reports, ad-hoc summaries | **No** — prompt and ship |
+| **3. Tree models (LightGBM)** | Tabular numeric / categorical data | Forecasting, fraud detection, churn | **Train a tree model** — faster and stronger than deep nets |
+| **4. Fine-tuned tiny specialist** | **Hit ≥ 2 signals below** | Messy TXT segmentation & classification, moderation, intent routing, OCR cleanup | **Yes — ideal fit** |
+
+Train a small specialist model when at least two of these hold:
+1. **Fuzzy semantics rules cannot enumerate**: context decides the answer, not fixed regexes;
+2. **High volume & tight latency/cost**: tens of thousands to millions of documents where cloud APIs are too slow or costly;
+3. **Clear I/O contract & measurable accuracy**: classification, tagging, boundary detection, strict JSON extraction;
+4. **Offline / private / edge deployment**: local libraries, internal enterprise docs, or on-device apps.
+
+### 2. Problem framing: why output \`startIndex / endIndex\` JSON?
+
+In real book archives mixing classical texts, English novels (\`THE STAR\`, \`Chapter IV\`), and unnumbered modern essays (standalone lines like \`Rainy Night\`), **headings have zero formatting markup**.
+
+Let the model do only what it excels at (**fuzzy contextual judgment**) and let deterministic code track exact character offsets, emitting a contiguous, zero-loss JSON index per file:
+
+\`\`\`json
+{
+  "file": "book.txt",
+  "encoding": "utf-8",
+  "totalChars": 18420,
+  "articles": [
+    {
+      "index": 0,
+      "title": "Prologue",
+      "startIndex": 0,
+      "contentStart": 9,
+      "endIndex": 1240,
+      "charCount": 1231,
+      "category": "Preface"
+    }
+  ]
+}
+\`\`\`
+
+- \`text[startIndex:endIndex]\`: full article including its heading;
+- \`text[contentStart:endIndex]\`: clean body ready for per-article classification, summarization, or RAG indexing;
+- For huge files (e.g., 40 MB anthologies), also store UTF-8 \`byteStart / byteEnd\` so readers can \`seek\` directly without loading the whole file.
+
+### 3. Detecting rule-less headings purely from context
+
+Looking at a single isolated line like \`THE STAR\` cannot distinguish a heading from short dialogue or poetry. Combine **multi-line window labeling + implicit layout features + book-level post-processing**:
+
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 124" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="TXT heading segmentation pipeline">
+  <defs>
+    <marker id="toc-arr-en" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1l8 4-8 4z" fill="var(--ran-color-text-secondary, #555)" />
+    </marker>
+  </defs>
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="8" y="18" width="128" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="72" y="47" font-weight="600">1. Raw TXT</text>
+    <text x="72" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">Auto-encoding + spans</text>
+    <path d="M136 54h24" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#toc-arr-en)" />
+    <rect x="164" y="18" width="166" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="247" y="47" font-weight="600">2. Multi-line Window</text>
+    <text x="247" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">32 lines · blanks/ratios/punct</text>
+    <path d="M330 54h24" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#toc-arr-en)" />
+    <rect x="358" y="18" width="174" height="72" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="445" y="47" font-weight="600">3. Tiny Encoder</text>
+    <text x="445" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">Self-Attention per-line score</text>
+    <path d="M532 54h24" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#toc-arr-en)" />
+    <rect x="560" y="18" width="172" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="646" y="47" font-weight="600">4. Book Smoothing → JSON</text>
+    <text x="646" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">Drop fake TOC · start/end</text>
+    <text x="370" y="112" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">Distill hard examples with a frontier LLM once; deploy a 20 MB ONNX INT8 encoder offline</text>
+  </g>
+</svg>
+</figure>
+
+1. **Multi-line Self-Attention**: feed 16–64 consecutive lines into a bidirectional Transformer encoder. Self-attention sees topic shifts and blank-line isolation around a true heading, while recognizing a cluster of four consecutive short lines as a **poem**, not four chapters.
+2. **Zero-cost implicit layout features**: attach 10 numeric signals per line (length ratio vs. neighboring lines, blank lines before/after, sentence-ending punctuation, leading quote, uppercase ratio, indentation).
+3. **Data engineering & leak-free splits**:
+   - **Weak supervision**: strip existing markup or standard \`Chapter\` tags for free labeled positives;
+   - **Knowledge distillation**: label 100–200 hard, rule-less books with a strong LLM;
+   - **Hard negatives**: deliberately include short dialogue, poems, and front-matter TOC blocks;
+   - **Split by book**: never split lines from the same book across train and val, and weight rare positives in \`CrossEntropyLoss(weight=[1.0, 4.0])\`.
+
+### 4. Keeping the model tiny, fast, and easy to ship
+
+| Goal | Engineering recipe | Target numbers |
+| --- | --- | --- |
+| **Tiny** | Use a bidirectional **Encoder** (20M–50M params) instead of an autoregressive Decoder; distill from a large teacher | **15–40 MB** after ONNX + **INT8 dynamic quantization** |
+| **Fast & accurate** | Skip obvious long body lines (>60 chars + body punctuation) before the model; score 32–64 lines in one forward pass | **< 0.2s** per 1M-char novel on CPU; **F1 ≥ 0.92** on unseen books |
+| **Easy to ship** | Train in PyTorch, export a single \`.onnx\` file, run via \`onnxruntime\` | Zero PyTorch runtime dependency (Python / Node / Rust / desktop) |
+
+The companion script \`ep19b_txt_toc_classifier.py\` runs a compact ~25K-parameter version of this exact pipeline end to end on built-in multilingual rule-less books (including poetry and dialogue hard negatives), evaluates Precision / Recall / F1 on an unseen held-out book, and outputs exact \`startIndex / contentStart / endIndex\` JSON.
+
+## Run
+
+Run the built-in multi-style demo:
+
+\`\`\`bash
+python chapters/02-training/ep19b_txt_toc_classifier.py
+\`\`\`
+
+Or test it directly on any local \`.txt\` file (auto-detects UTF-8 / UTF-16 / GB18030):
+
+\`\`\`bash
+python chapters/02-training/ep19b_txt_toc_classifier.py --file path/to/your_book.txt
+\`\`\`
+
+## Next
+
+**KV cache** (\`/kv-cache/\`): move into Part 3 to make serving and decoding fast.
 
 `,
   },

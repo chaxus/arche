@@ -2156,7 +2156,135 @@ python chapters/02-training/ep19_sft_dpo.py
 
 ## 下一章
 
-**KV cache**（\`/cn/kv-cache/\`）：服务前先让解码负担得起。
+**实战：TXT 切分与分类小模型**（\`/cn/case-txt-toc/\`）：把学到的训练方法落到一个真实的非标文本工程问题上。
+
+`,
+  },
+{
+    id: 'case-txt-toc',
+    ep: '19b',
+    title: '实战：TXT 切分小模型',
+    summary: '什么时候该自己训模型？用 20MB 级上下文小模型把杂乱 TXT 切成带 startIndex/endIndex 的 JSON 文章并分类。',
+    script: 'chapters/02-training/ep19b_txt_toc_classifier.py',
+    partId: 'train',
+    estimatedMinutes: 20,
+    markdown: `## 要点
+
+学完预训练和 SFT 后，最现实的问题是：**除了续写文本和聊天，模型训练到底能解决什么实际工程问题？** 本章用一个极其真实、正则写死必败、直接调云端大模型又烧不起的案例——**把几万本跨语言、无固定格式的纯 TXT 书籍切分成独立文章并自动分类**——走完一次从「判断要不要训模型」到「造数据、训小模型、导出 ONNX、输出精确位置 JSON」的完整闭环。
+
+### 一、先判断：以后遇到哪些问题该走「模型训练」？
+
+工程上永远遵循**四层决策阶梯**，能用低成本解决的绝不盲目炼丹：
+
+| 阶梯 | 适用场景 | 典型例子 | 要不要自己训模型？ |
+| --- | --- | --- | --- |
+| **1. 确定性规则** | 规律有限、100% 明确 | 解析 JSON/CSV、算税率、标准日志 | **不要**，写代码最快最稳 |
+| **2. 云端 API + Prompt** | 体量小（几十~几千条）、需求常变、开放创作 | 写周报、临时总结 50 篇论文 | **不要**，写 Prompt 立刻上线 |
+| **3. 传统树模型（LightGBM）** | 结构化表格（数字/类别列） | 房价/销量预测、金融风控、流失预警 | **训树模型**，比深度学习更快更准 |
+| **4. 微调专用小模型** | **同时满足下面 ≥ 2 条时，果断自己训** | 杂乱 TXT 切分与分类、审核、意图路由、OCR 纠错 | **最适合自己训** |
+
+什么时候果断走第 4 层？盯住四个信号：
+1. **模糊语义，规则写不完**：依赖上下文语感，没法靠 \`if/else\` 和正则穷举；
+2. **海量批处理，要求快和省钱**：几万到几百万份数据，调云端大模型延迟高、成本爆炸；
+3. **输入输出边界清晰、可量化对错**：分类、打标、切分、字段抽取、严格 JSON 输出；
+4. **隐私与离线端侧运行**：个人资料库、企业内网文档、本地桌面/手机 App 离线跑。
+
+### 二、真实问题建模：为什么输出必须是 \`startIndex / endIndex\` JSON？
+
+想象你手里有 2 万本、总计 5GB 的真实 TXT 书库：里面混着古籍（\`卷一\`、\`<篇名>\`、四字无编号篇名）、英文电子书（\`THE STAR\`、\`Chapter IV\`）、现代散文小说（单独一行「雨夜」「重逢」）。在纯文本里，**标题和正文没有任何格式标记**。
+
+光抽出一个标题列表意义不大。真正好用的是：**让模型只做最擅长的「模糊语义判断」，把精确字符位置计数交给确定性代码**，为每本书输出严丝合缝的 JSON 索引（不改动原 TXT，每一篇 \`text[startIndex:endIndex]\` 首尾相接、0 字节丢失）：
+
+\`\`\`json
+{
+  "file": "book.txt",
+  "encoding": "utf-8",
+  "totalChars": 18420,
+  "articles": [
+    {
+      "index": 0,
+      "title": "序一",
+      "startIndex": 0,
+      "contentStart": 3,
+      "endIndex": 1240,
+      "charCount": 1237,
+      "category": "序跋"
+    }
+  ]
+}
+\`\`\`
+
+- \`text[startIndex:endIndex]\`：含标题的完整一篇文章；
+- \`text[contentStart:endIndex]\`：纯正文，可直接送去做单篇主题分类、摘要或 RAG 向量索引；
+- 超大文件（如 40MB 古籍）额外记录 UTF-8 \`byteStart / byteEnd\`，阅读器可直接 \`seek\` 毫秒级按需读取。
+
+### 三、没有规则、纯靠上下文的标题怎么认出来？
+
+只给模型看单独一行「雨夜」或「\`THE STAR\`」，它无法区分这是标题、诗歌还是人物短对话。解决办法是 **多行窗口序列标注 + 隐性排版特征 + 整书后处理**：
+
+<figure style="overflow-x:auto;margin:1.25rem 0">
+<svg viewBox="0 0 740 124" style="width:100%;min-width:560px;height:auto;display:block" role="img" aria-label="TXT heading segmentation pipeline">
+  <defs>
+    <marker id="toc-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1l8 4-8 4z" fill="var(--ran-color-text-secondary, #555)" />
+    </marker>
+  </defs>
+  <g font-family="var(--ran-font-family, system-ui, sans-serif)" font-size="12" fill="var(--ran-color-text, #111)" text-anchor="middle">
+    <rect x="8" y="18" width="128" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="72" y="47" font-weight="600">1. 原始 TXT</text>
+    <text x="72" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">自动探编码 + 行偏移</text>
+    <path d="M136 54h24" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#toc-arr)" />
+    <rect x="164" y="18" width="166" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="247" y="47" font-weight="600">2. 多行窗口 + 隐性特征</text>
+    <text x="247" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">连续 32 行 · 空行/行长比/标点</text>
+    <path d="M330 54h24" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#toc-arr)" />
+    <rect x="358" y="18" width="174" height="72" rx="10" fill="color-mix(in srgb, var(--arche-teal, #0f766e) 12%, var(--arche-paper-deep, #f4f1ea))" stroke="var(--arche-teal, #0f766e)" />
+    <text x="445" y="47" font-weight="600">3. 超小 Encoder 模型</text>
+    <text x="445" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">Self-Attention 判每行概率</text>
+    <path d="M532 54h24" stroke="var(--ran-color-text-secondary, #555)" stroke-width="1.6" marker-end="url(#toc-arr)" />
+    <rect x="560" y="18" width="172" height="72" rx="10" fill="var(--arche-paper-deep, #f4f1ea)" stroke="var(--ran-color-border, #ddd)" />
+    <text x="646" y="47" font-weight="600">4. 整书平滑 → JSON</text>
+    <text x="646" y="69" font-size="11" fill="var(--ran-color-text-secondary, #666)">去假目录 · 输出 start/end</text>
+    <text x="370" y="112" font-size="11.5" fill="var(--ran-color-text-secondary, #666)">训练阶段用强模型蒸馏难样本；上线阶段只跑 ONNX INT8 小模型，零 API 费用</text>
+  </g>
+</svg>
+</figure>
+
+1. **多行窗口 Self-Attention**：把连续 16–64 行一起喂给双向 Transformer Encoder，让每一行都能「看见」前后多行。前文结束、空行隔离、中间夹一行短语、后文开启新话题，注意力立刻捕获断层；而连续 4 行短句（一首五言绝句）在窗口里成片出现，模型就能认出这是**诗歌正文**而非 4 个章节标题。
+2. **零成本隐性排版特征**：每行提取 10 个轻量数值（行长、与前后 3 行平均长度的比值、前后空行数、是否以 \`。！？，”"\` 结尾、是否引号开头、全大写比例、缩进空格数等）拼入输入向量。
+3. **造数据三板斧 + 防泄漏**：
+   - **免费弱监督**：剥掉自带 \`<篇名>\` 或标准 \`第X章 / Chapter\` 标签，立得大量正样本；
+   - **强模型蒸馏（大教小）**：只抽 100–200 本无规则难书，让大模型标出候选行；
+   - **难负样本（Hard Negatives）**：必须故意塞入短对话、诗歌断句、书前目录页，逼模型真正看上下文；
+   - **按「书」切分 Train / Val**：绝不能同一本书拆进训练集和测试集，且对稀有正类加权 \`CrossEntropyLoss(weight=[1.0, 4.0])\` 防止全猜 0。
+
+### 四、怎么把模型做到「尽可能小、性能高、好用」？
+
+| 目标 | 工程做法 | 典型落地指标 |
+| --- | --- | --- |
+| **尽可能小** | 用 **Encoder（编码器）** 替代生成式 Decoder；结合蒸馏把大模型语感压进 2,000 万~5,000 万参数小底座 | 导出 ONNX + **INT8 动态量化**后仅 **15–40 MB** |
+| **性能高** | 长段落（>60 字且带句末标点）先用代码跳过 ~85%；Encoder 一次前向同时算完整个窗口 32–64 行 | 纯 CPU 单本百万字小说 **< 0.2s**；跨语言无规则测试集 **F1 ≥ 0.92** |
+| **好用** | 训练用 PyTorch，上线导出单个 \`.onnx\` 文件，用 \`onnxruntime\` 推理 | 零 PyTorch 依赖，Python / Node.js / Rust / 桌面端都能直接调用 |
+
+右侧脚本 \`ep19b_txt_toc_classifier.py\` 用不到 250 行纯 PyTorch 完整跑通了这套缩小版原型（仅 **~25K 参数 / <100KB**，自带中文无编号小说、古籍、英文短篇及诗歌/短对话难负样本），按书切分训练后在从未见过的测试书上输出精确 \`startIndex / contentStart / endIndex\` JSON。
+
+## 动手
+
+直接跑内置多风格无规则测试集，观察按书切分后的 Precision / Recall / F1 与 JSON 输出：
+
+\`\`\`bash
+python chapters/02-training/ep19b_txt_toc_classifier.py
+\`\`\`
+
+也可以直接传入你本机任意一个 \`.txt\` 书籍文件试跑切分（自动识别 UTF-8 / UTF-16 / GB18030）：
+
+\`\`\`bash
+python chapters/02-training/ep19b_txt_toc_classifier.py --file path/to/your_book.txt
+\`\`\`
+
+## 下一章
+
+**KV cache**（\`/cn/kv-cache/\`）：模型训好后，进入第 3 部分看看线上推理怎么把解码速度提起来。
 
 `,
   },
