@@ -115,21 +115,43 @@ function archeSsgPlugin(): Plugin {
       const { pages, siteFiles } = await getCompiledSite();
 
       // Collect Vite's resolved hashed assets directly from the bundle (no HTML regex scraping).
-      const assetTags: string[] = [];
+      const baseAssetTags: string[] = [];
+      let vendorChunk = '';
+      let manifestEn = '';
+      let manifestCn = '';
+      let compiledEn = '';
+      let compiledCn = '';
+
       for (const item of Object.values(bundle)) {
         if (item.type === 'asset' && item.fileName.endsWith('.css')) {
-          assetTags.push(`<link rel="stylesheet" crossorigin href="/${item.fileName}" />`);
+          baseAssetTags.push(`<link rel="stylesheet" crossorigin href="/${item.fileName}" />`);
         }
       }
       for (const item of Object.values(bundle)) {
-        if (item.type === 'chunk' && item.isEntry) {
-          assetTags.push(`<script type="module" crossorigin src="/${item.fileName}"></script>`);
+        if (item.type === 'chunk') {
+          if (item.isEntry) {
+            baseAssetTags.push(`<script type="module" crossorigin src="/${item.fileName}"></script>`);
+          } else if (item.fileName.includes('vendor-ran')) {
+            vendorChunk = item.fileName;
+          } else if (item.fileName.includes('arche-manifest-en')) {
+            manifestEn = item.fileName;
+          } else if (item.fileName.includes('arche-manifest-cn')) {
+            manifestCn = item.fileName;
+          } else if (item.fileName.includes('arche-compiled-en')) {
+            compiledEn = item.fileName;
+          } else if (item.fileName.includes('arche-compiled-cn')) {
+            compiledCn = item.fileName;
+          }
         }
       }
 
-      // Emit all 66 pre-rendered static HTML pages (update Vite's index.html in place to avoid overwrite warning).
+      // Emit all pre-rendered static HTML pages with locale-specific modulepreload hints.
       for (const page of pages) {
-        const html = page.renderHtml(assetTags);
+        const isCn = page.relPath.startsWith('cn/');
+        const preloads = [vendorChunk, isCn ? manifestCn : manifestEn, isCn ? compiledCn : compiledEn]
+          .filter(Boolean)
+          .map((f) => `<link rel="modulepreload" crossorigin href="/${f}" />`);
+        const html = page.renderHtml([...preloads, ...baseAssetTags]);
         const existing = bundle[page.relPath];
         if (existing && existing.type === 'asset') {
           existing.source = html;

@@ -170,6 +170,8 @@ function buildHeadTags(opts: {
     `<link rel="preconnect" href="https://fonts.googleapis.com" />`,
     `<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />`,
     `<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,650&family=IBM+Plex+Sans:wght@400;600;700&display=swap" rel="stylesheet" />`,
+    `<style>.js-booting .ssg-article{opacity:0}</style>`,
+    `<script>document.documentElement.classList.add('js-booting');window.setTimeout(function(){document.documentElement.classList.remove('js-booting')},1500);</script>`,
     inlineThemeScript(),
     ...assetTags,
     deferredGaScript(),

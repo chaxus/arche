@@ -637,6 +637,7 @@ createRoot(() => {
     );
 
   app.replaceChildren(topbar.build(), shell.build(), cmdkModal.build());
+  document.documentElement.classList.remove('js-booting');
   syncNavDrawer();
 
   // Keep active sidebar link scrolled into view on chapter change

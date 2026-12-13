@@ -37,4 +37,6 @@ Following the full 33-chapter rewrite, four high-impact engineering improvements
 
 ## Remaining Follow-ups / Leftovers
 
-- None; committed and pushed to `origin/main` to deploy `arche.chaxus.com`.
+- Eliminated the brief flash of the bare `.ssg-article` fallback HTML on initial page load:
+  - Added locale-specific `<link rel="modulepreload">` tags in `web/vite.config.ts` (`vendor-ran` + active locale `manifest` + `compiled` chunks) to eliminate the sequential JS waterfall.
+  - Added a `.js-booting .ssg-article { opacity: 0 }` boot guard in `web/src/ssg/compile.ts` (cleared immediately on mount in `main.ts`, with a 1.5s safety fallback) so crawlers and no-JS browsers keep 100% full semantic HTML while real users see zero layout flash.
